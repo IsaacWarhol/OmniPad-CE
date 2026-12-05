@@ -38,6 +38,7 @@ extern int32_t scePadSetProcessPrivilege(int32_t privilege);
 extern int32_t scePadVirtualDeviceAddDevice(void *param, int32_t deviceType);
 extern int32_t scePadVirtualDeviceInsertData(int32_t handle, const void *data);
 extern int32_t scePadVirtualDeviceDeleteDevice(int32_t handle);
+extern int32_t scePadVirtualDeviceGetRemoteSetting(int32_t handle, void *out);
 extern uint64_t sceKernelGetProcessTime(void);
 #endif
 
@@ -964,6 +965,25 @@ uint32_t vpad_take_raw_seen(int slot)
     g_slots[slot].raw_buttons_seen = 0;
     pthread_mutex_unlock(&g_vpad_mutex);
     return seen;
+}
+
+int vpad_get_feedback(int slot, pad_feedback_t *out)
+{
+    uint8_t remote[VPAD_REMOTE_SETTING_LEN];
+    if (slot < 0 || slot >= MAX_SLOTS || !out) return 0;
+    memset(remote, 0, sizeof(remote));
+
+    pthread_mutex_lock(&g_vpad_mutex);
+    int32_t handle = g_slots[slot].status == VP_READY ? g_slots[slot].handle : -1;
+    pthread_mutex_unlock(&g_vpad_mutex);
+    if (handle <= 0) return 0;
+
+#ifdef __PROSPERO__
+    if (scePadVirtualDeviceGetRemoteSetting(handle, remote) != 0) return 0;
+    return pad_feedback_parse_remote(remote, sizeof(remote), out);
+#else
+    return 0;
+#endif
 }
 
 void vpad_get_slot_info(int slot, vpad_slot_info_t *out)

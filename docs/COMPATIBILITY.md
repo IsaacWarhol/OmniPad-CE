@@ -141,5 +141,7 @@ When non-DualSense controllers are emulated as virtual DualSense devices, the fo
 | **Touchpad Click** | ✅ Fully Supported | Mapped to open maps and in-game menu functions. A pad with no touchpad button can get it from the dashboard, with Map buttons. |
 | **Multi-touch Touchpad Surface** | ❌ Not Supported | Non-Sony controllers lack a capacitive touch surface. |
 | **Adaptive Triggers (Motor Force)** | ❌ Not Supported | Non-DualSense controllers do not have internal resistance motors. |
-| **Advanced DualSense Haptics** | ❌ Not Supported | Rumble is not passed to any controller yet. |
+| **Classic Rumble** | 🟡 Experimental on Sony DS4 | The branch forwards game-requested motor levels to Sony DS4 controllers over USB and Bluetooth. PS5 hardware validation is still required; other controller models are not sent rumble packets. |
+| **Light Bar Color** | 🟡 Experimental on Sony DS4 | The branch forwards game-requested RGB values to Sony DS4 controllers over USB and Bluetooth. PS5 hardware validation is still required. |
+| **Advanced DualSense Haptics** | ❌ Not Supported | Audio-based DualSense haptics are not forwarded; only classic motor levels are handled. |
 | **Gyroscope / Accelerometer (IMU)** | ❌ Neutral Only | Fixed to identity quaternion. (Roadmap for motion-capable controllers). |

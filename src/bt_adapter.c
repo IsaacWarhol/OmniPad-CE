@@ -99,6 +99,9 @@ typedef struct {
     long     connected_at;   /* when its link came up */
     long     silent_since;   /* when it was reported silent; 0: reporting */
     long     silent_logged;  /* when the transport counters were last logged for it */
+    long     feedback_at;    /* next time to sample the virtual pad output */
+    int      feedback_seen;
+    pad_feedback_t feedback;
     joycon_t jc;             /* side NONE for any other pad */
 } bt_pad_t;
 
@@ -925,6 +928,40 @@ static void joycon_connected(int hs)
     else log_line("bt: Joy-Cons in host slots %d and %d joined on slot %d", hs, mate, vslot);
 }
 
+static int is_sony_ds4(const pad_info *info)
+{
+    return info && info->vid == 0x054C &&
+           (info->pid == 0x05C4 || info->pid == 0x09CC);
+}
+
+static void poll_ds4_feedback(host_t *h, long now)
+{
+    for (int i = 0; i < HOST_MAX_PADS; i++) {
+        bt_pad_t *p = &g_bt.pads[i];
+        if (!host_connected(h, i) || p->vslot < 0 || p->jc.side != JOYCON_NONE || !is_sony_ds4(&p->info))
+            continue;
+        if (now < p->feedback_at) continue;
+        p->feedback_at = now + 16;
+
+        pad_feedback_t feedback;
+        if (!vpad_get_feedback(p->vslot, &feedback)) continue;
+        if (p->feedback_seen && memcmp(&p->feedback, &feedback, sizeof(feedback)) == 0) continue;
+
+        pad_output output = {
+            .strong = feedback.strong,
+            .weak = feedback.weak,
+            .r = feedback.r,
+            .g = feedback.g,
+            .b = feedback.b,
+            .player = (uint8_t)(i + 1)
+        };
+        if (host_set_output(h, i, &output)) {
+            p->feedback = feedback;
+            p->feedback_seen = 1;
+        }
+    }
+}
+
 static void on_connect(void *ud, int hs, const pad_info *info)
 {
     (void)ud;
@@ -940,6 +977,9 @@ static void on_connect(void *ud, int hs, const pad_info *info)
     p->connected_at = p->last_input_at;
     p->silent_since = 0;
     p->silent_logged = 0;
+    p->feedback_at = 0;
+    p->feedback_seen = 0;
+    memset(&p->feedback, 0, sizeof(p->feedback));
     joycon_start(&p->jc, info->vid, info->pid);
     pthread_mutex_unlock(&g_bt.lock);
 
@@ -1026,6 +1066,8 @@ static void on_disconnect(void *ud, int hs)
     g_bt.pads[hs].vslot = -1;
     g_bt.pads[hs].jc.mate = -1;
     g_bt.pads[hs].jc.side = JOYCON_NONE;
+    g_bt.pads[hs].feedback_at = 0;
+    g_bt.pads[hs].feedback_seen = 0;
     if (mate >= 0) {
         g_bt.pads[mate].jc.mate = -1;
         g_bt.pads[mate].vslot = -1;
@@ -1103,6 +1145,7 @@ static void run_host(bt_dev_t *d)
         host_poll(h, 10);
 
         long now = now_ms();
+        poll_ds4_feedback(h, now);
         if (now - last_publish > 250) {
             last_publish = now;
             publish(h);
