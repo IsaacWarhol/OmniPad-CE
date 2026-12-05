@@ -79,6 +79,13 @@ static mbus_unbind_fn g_unbind = NULL;
 static int g_ready = 0;
 static int32_t g_active_user = -1;
 
+typedef int32_t (*pad_set_vibration_mode_fn)(int32_t handle, int32_t mode);
+static pad_set_vibration_mode_fn g_set_vibration_mode;
+static int g_vibration_mode_lookup_done;
+static uint8_t g_feedback_read_last[MAX_SLOTS][8];
+static uint8_t g_feedback_read_seen[MAX_SLOTS];
+static uint8_t g_feedback_read_error_logged[MAX_SLOTS];
+
 /* Log reader state */
 static int g_pending = -1;
 static long g_t_add = 0, g_t_match = 0;
@@ -89,6 +96,43 @@ static int g_log_fd = -1;
 static int g_log_is_dev = 0;
 static char g_line[LINE_MAX_LEN];
 static size_t g_line_len = 0;
+
+/* Classic two-motor rumble needs vibration mode 2. PS5 titles commonly
+ * leave DualSense handles in haptics mode 1, where the traditional motors
+ * are not driven. Resolve dynamically so older firmware imports stay safe. */
+static void set_virtual_pad_rumble_mode(int slot)
+{
+#ifdef __PROSPERO__
+    if (slot < 0 || slot >= MAX_SLOTS) return;
+
+    if (!g_vibration_mode_lookup_done) {
+        g_set_vibration_mode = (pad_set_vibration_mode_fn)dlsym(RTLD_DEFAULT, "scePadSetVibrationMode");
+        g_vibration_mode_lookup_done = 1;
+        log_line("vpad: scePadSetVibrationMode %s",
+                 g_set_vibration_mode ? "available" : "not exported by this firmware");
+    }
+    if (!g_set_vibration_mode) return;
+
+    int32_t handle = g_slots[slot].handle;
+    int32_t alt_handle = g_slots[slot].alt_handle;
+    if (handle <= 0) handle = alt_handle;
+    if (handle <= 0) {
+        log_line("vpad: slot %d cannot set rumble mode: no virtual-pad handle", slot);
+        return;
+    }
+
+    int32_t r = g_set_vibration_mode(handle, 2);
+    log_line("vpad: slot %d vibration mode 2 on handle %d -> 0x%08x",
+             slot, handle, (unsigned)r);
+    if (r != 0 && alt_handle > 0 && alt_handle != handle) {
+        int32_t alt_r = g_set_vibration_mode(alt_handle, 2);
+        log_line("vpad: slot %d vibration mode 2 on alternate handle %d -> 0x%08x",
+                 slot, alt_handle, (unsigned)alt_r);
+    }
+#else
+    (void)slot;
+#endif
+}
 
 static inline int plausible_handle(int32_t h)
 {
@@ -483,6 +527,9 @@ int vpad_add(int slot, pad_conn_type_t type, const char *name)
     }
 
     memset(&g_slots[slot], 0, sizeof(internal_slot_t));
+    memset(g_feedback_read_last[slot], 0, sizeof(g_feedback_read_last[slot]));
+    g_feedback_read_seen[slot] = 0;
+    g_feedback_read_error_logged[slot] = 0;
     g_slots[slot].last_raw_buttons = 0;
     g_slots[slot].raw_buttons_seen = 0;
     pad_state_neutral(&g_slots[slot].last_input);  /* sticks centred until the first report */
@@ -604,6 +651,7 @@ static void start_identification(int slot)
         if (handle > 0) {
             g_slots[slot].status = VP_READY;
             log_line("vpad: slot %d ready without klog (handle %d)", slot, handle);
+            set_virtual_pad_rumble_mode(slot);
             notify_ps5(ui_text(UI_PAD_CONNECTED),
                        g_slots[slot].name[0] ? g_slots[slot].name : ui_text(UI_CONTROLLER), slot + 2);
         } else {
@@ -668,6 +716,7 @@ static void finish_identification(long now)
 
     s->status = VP_READY;
     s->consecutive_insert_errors = 0;
+    set_virtual_pad_rumble_mode(slot);
     notify_ps5(ui_text(UI_PAD_CONNECTED),
                s->name[0] ? s->name : ui_text(UI_CONTROLLER), slot + 2);
 
@@ -980,7 +1029,25 @@ int vpad_get_feedback(int slot, pad_feedback_t *out)
     if (handle <= 0) return 0;
 
 #ifdef __PROSPERO__
-    if (scePadVirtualDeviceGetRemoteSetting(handle, remote) != 0) return 0;
+    int32_t ret = scePadVirtualDeviceGetRemoteSetting(handle, remote);
+    if (ret != 0) {
+        if (!g_feedback_read_error_logged[slot]) {
+            g_feedback_read_error_logged[slot] = 1;
+            log_line("vpad: slot %d GetRemoteSetting(handle %d) -> 0x%08x",
+                     slot, handle, (unsigned)ret);
+        }
+        return 0;
+    }
+
+    /* Log the first read and each change to the output fields. Byte 0 is the
+     * PS5 remote-setting update flag; bytes 3..7 carry motors and RGB. */
+    if (!g_feedback_read_seen[slot] ||
+        memcmp(g_feedback_read_last[slot], remote, sizeof(g_feedback_read_last[slot])) != 0) {
+        memcpy(g_feedback_read_last[slot], remote, sizeof(g_feedback_read_last[slot]));
+        g_feedback_read_seen[slot] = 1;
+        log_line("vpad: slot %d remote output flag=%u motors=%u/%u light=%u,%u,%u",
+                 slot, remote[0], remote[3], remote[4], remote[5], remote[6], remote[7]);
+    }
     return pad_feedback_parse_remote(remote, sizeof(remote), out);
 #else
     return 0;
