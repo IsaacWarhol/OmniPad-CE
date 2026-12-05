@@ -26,7 +26,7 @@ static void test_pad_feedback_parseRemote_withUpdateFlag_readsMotorsAndRgb(void)
 {
     /* arrange */
     uint8_t remote[VPAD_REMOTE_SETTING_LEN] = { 0 };
-    remote[0] = 1;
+    remote[0] = 0x02;
     remote[3] = 0xA1;
     remote[4] = 0xB2;
     remote[5] = 0xC3;
