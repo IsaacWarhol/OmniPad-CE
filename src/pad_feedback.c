@@ -4,7 +4,13 @@
 
 int pad_feedback_parse_remote(const uint8_t *remote, size_t len, pad_feedback_t *out)
 {
-    if (!remote || !out || len < 8 || remote[0] == 0) return 0;
+    /*
+     * The remote-setting block has reserved bytes 0..2, then strong/weak
+     * motors at 3..4 and light-bar RGB at 5..7. Byte 0 is not an update flag:
+     * valid settings commonly have it clear, including while a game is
+     * changing the feedback values.
+     */
+    if (!remote || !out || len < 8) return 0;
     out->strong = remote[3];
     out->weak = remote[4];
     out->r = remote[5];
