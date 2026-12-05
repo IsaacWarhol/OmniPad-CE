@@ -4,7 +4,7 @@
 
 int pad_feedback_parse_remote(const uint8_t *remote, size_t len, pad_feedback_t *out)
 {
-    if (!remote || !out || len < 8 || !(remote[0] & 0x01)) return 0;
+    if (!remote || !out || len < 8 || remote[0] == 0) return 0;
     out->strong = remote[3];
     out->weak = remote[4];
     out->r = remote[5];

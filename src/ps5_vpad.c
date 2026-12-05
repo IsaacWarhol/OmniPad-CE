@@ -974,7 +974,8 @@ int vpad_get_feedback(int slot, pad_feedback_t *out)
     memset(remote, 0, sizeof(remote));
 
     pthread_mutex_lock(&g_vpad_mutex);
-    int32_t handle = g_slots[slot].status == VP_READY ? g_slots[slot].handle : -1;
+    int32_t handle = g_slots[slot].status == VP_READY ?
+                     (g_slots[slot].handle > 0 ? g_slots[slot].handle : g_slots[slot].alt_handle) : -1;
     pthread_mutex_unlock(&g_vpad_mutex);
     if (handle <= 0) return 0;
 
