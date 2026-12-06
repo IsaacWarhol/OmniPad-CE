@@ -77,7 +77,7 @@ typedef struct {
     uint32_t        inputs_received;
     int             consecutive_insert_errors;
     int             ps_pending_on_ready;
-    int32_t         motion_setup_handle;       /* per-process libScePad client handle, not VDA device_id */
+    int32_t         motion_setup_handle;       /* per-process standard-port client handle, not VDA device_id */
     int32_t         motion_setup_user_id;
     uint8_t         motion_setup_owned;         /* true when this process obtained it with scePadOpen */
     int32_t         bound_user_id;
@@ -908,26 +908,20 @@ void vpad_poll(long now)
             if (resolve_motion) {
                 int32_t found = -1;
                 int found_owned = 0;
-                int32_t get_results[4] = {-1, -1, -1, -1};
-                int32_t open_results[4] = {-1, -1, -1, -1};
+                int32_t get_result = scePadGetHandle(motion_user, 0, 0);
+                int32_t open_result = -1;
 
-                /* A VDA device_id is the InsertData handle. Motion control uses
-                 * a separate libScePad client handle opened for this user. */
-                for (int idx = 0; idx < 4; idx++) {
-                    get_results[idx] = scePadGetHandle(motion_user, VIRTUAL_DEVICE_DUALSENSE, idx);
-                    if (plausible_handle(get_results[idx])) {
-                        found = get_results[idx];
-                        break;
-                    }
-                }
-                if (found <= 0) {
-                    for (int idx = 0; idx < 4; idx++) {
-                        open_results[idx] = scePadOpen(motion_user, VIRTUAL_DEVICE_DUALSENSE, idx, NULL);
-                        if (plausible_handle(open_results[idx])) {
-                            found = open_results[idx];
-                            found_owned = 1;
-                            break;
-                        }
+                /* AddDevice's VDA model is DualSense (3), but scePadOpen's
+                 * port type for an ordinary controller is STANDARD (0). The
+                 * per-process standard-port handle is distinct from the VDA
+                 * device_id passed to scePadVirtualDeviceInsertData. */
+                if (plausible_handle(get_result)) {
+                    found = get_result;
+                } else {
+                    open_result = scePadOpen(motion_user, 0, 0, NULL);
+                    if (plausible_handle(open_result)) {
+                        found = open_result;
+                        found_owned = 1;
                     }
                 }
 
@@ -957,10 +951,8 @@ void vpad_poll(long now)
                     if (slot->status == VP_READY && slot->user_id == motion_user &&
                         now - slot->motion_lookup_log_at >= 5000) {
                         slot->motion_lookup_log_at = now;
-                        log_line("vpad: slot %d no motion client handle for user 0x%08x; GetHandle=[%d,%d,%d,%d] Open=[%d,%d,%d,%d]",
-                                 i + 1, (unsigned)motion_user,
-                                 get_results[0], get_results[1], get_results[2], get_results[3],
-                                 open_results[0], open_results[1], open_results[2], open_results[3]);
+                        log_line("vpad: slot %d no standard motion client handle for user 0x%08x; GetHandle(type=0,index=0)=%d Open(type=0,index=0)=%d",
+                                 i + 1, (unsigned)motion_user, get_result, open_result);
                     }
                 }
                 pthread_mutex_unlock(&g_vpad_mutex);
