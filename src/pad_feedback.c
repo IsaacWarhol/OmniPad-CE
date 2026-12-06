@@ -4,7 +4,13 @@
 
 int pad_feedback_parse_remote(const uint8_t *remote, size_t len, pad_feedback_t *out)
 {
-    if (!remote || !out || len < 8 || remote[0] == 0) return 0;
+    /*
+     * On PS5 13.42, the remote-setting update flag in byte 0 is transient:
+     * the motor and RGB fields continue to change while byte 0 is clear.
+     * Treat the returned block as the current state and always consume bytes
+     * 3..7 after a successful GetRemoteSetting call.
+     */
+    if (!remote || !out || len < 8) return 0;
     out->strong = remote[3];
     out->weak = remote[4];
     out->r = remote[5];
