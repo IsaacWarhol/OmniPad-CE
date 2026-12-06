@@ -6,6 +6,7 @@
 #include "log.h"
 #include "rest.h"
 #include "util.h"
+#include "vpad_handle_utils.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -117,13 +118,6 @@ static size_t g_line_len = 0;
 static inline int plausible_handle(int32_t h)
 {
     return h > 0 && h < 64;
-}
-
-static inline int plausible_pad_client_handle(int32_t h)
-{
-    /* scePadOpen / scePadGetHandle return opaque positive client handles.
-     * They are not the small VDA return values used by the InsertData path. */
-    return h > 0;
 }
 
 
@@ -922,11 +916,11 @@ void vpad_poll(long now)
                  * port type for an ordinary controller is STANDARD (0). The
                  * per-process standard-port handle is distinct from the VDA
                  * device_id passed to scePadVirtualDeviceInsertData. */
-                if (plausible_pad_client_handle(get_result)) {
+                if (vpad_client_handle_valid(get_result)) {
                     found = get_result;
                 } else {
                     open_result = scePadOpen(motion_user, 0, 0, NULL);
-                    if (plausible_pad_client_handle(open_result)) {
+                    if (vpad_client_handle_valid(open_result)) {
                         found = open_result;
                         found_owned = 1;
                     }
