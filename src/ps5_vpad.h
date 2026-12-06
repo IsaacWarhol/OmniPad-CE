@@ -2,6 +2,7 @@
 #define PS5_VPAD_H
 
 #include "pad_types.h"
+#include "pad_feedback.h"
 #include <stdint.h>
 
 typedef enum {
@@ -39,6 +40,8 @@ void vpad_remove(int slot);
 int vpad_is_live(int slot);
 int vpad_slot_is_free(int slot);
 void vpad_update(int slot, const pad_state_t *st);
+/* Reads the current game-requested rumble and light-bar output for a ready virtual pad. */
+int vpad_get_feedback(int slot, pad_feedback_t *out);
 /* Buttons pressed since the last call, before the rules of remap.c: a quick tap can fall between
  * two reads of the dashboard, which needs it to map buttons. */
 uint32_t vpad_take_raw_seen(int slot);

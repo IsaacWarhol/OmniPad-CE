@@ -38,6 +38,7 @@ extern int32_t scePadSetProcessPrivilege(int32_t privilege);
 extern int32_t scePadVirtualDeviceAddDevice(void *param, int32_t deviceType);
 extern int32_t scePadVirtualDeviceInsertData(int32_t handle, const void *data);
 extern int32_t scePadVirtualDeviceDeleteDevice(int32_t handle);
+extern int32_t scePadVirtualDeviceGetRemoteSetting(int32_t handle, void *out);
 extern uint64_t sceKernelGetProcessTime(void);
 #endif
 
@@ -77,6 +78,10 @@ static mbus_disconnect_fn g_disconnect = NULL;
 static mbus_unbind_fn g_unbind = NULL;
 static int g_ready = 0;
 static int32_t g_active_user = -1;
+
+static uint8_t g_feedback_read_last[MAX_SLOTS][8];
+static uint8_t g_feedback_read_seen[MAX_SLOTS];
+static uint8_t g_feedback_read_error_logged[MAX_SLOTS];
 
 /* Log reader state */
 static int g_pending = -1;
@@ -482,6 +487,9 @@ int vpad_add(int slot, pad_conn_type_t type, const char *name)
     }
 
     memset(&g_slots[slot], 0, sizeof(internal_slot_t));
+    memset(g_feedback_read_last[slot], 0, sizeof(g_feedback_read_last[slot]));
+    g_feedback_read_seen[slot] = 0;
+    g_feedback_read_error_logged[slot] = 0;
     g_slots[slot].last_raw_buttons = 0;
     g_slots[slot].raw_buttons_seen = 0;
     pad_state_neutral(&g_slots[slot].last_input);  /* sticks centred until the first report */
@@ -964,6 +972,44 @@ uint32_t vpad_take_raw_seen(int slot)
     g_slots[slot].raw_buttons_seen = 0;
     pthread_mutex_unlock(&g_vpad_mutex);
     return seen;
+}
+
+int vpad_get_feedback(int slot, pad_feedback_t *out)
+{
+    uint8_t remote[VPAD_REMOTE_SETTING_LEN];
+    if (slot < 0 || slot >= MAX_SLOTS || !out) return 0;
+    memset(remote, 0, sizeof(remote));
+
+    pthread_mutex_lock(&g_vpad_mutex);
+    int32_t handle = g_slots[slot].status == VP_READY ?
+                     (g_slots[slot].handle > 0 ? g_slots[slot].handle : g_slots[slot].alt_handle) : -1;
+    pthread_mutex_unlock(&g_vpad_mutex);
+    if (handle <= 0) return 0;
+
+#ifdef __PROSPERO__
+    int32_t ret = scePadVirtualDeviceGetRemoteSetting(handle, remote);
+    if (ret != 0) {
+        if (!g_feedback_read_error_logged[slot]) {
+            g_feedback_read_error_logged[slot] = 1;
+            log_line("vpad: slot %d GetRemoteSetting(handle %d) -> 0x%08x",
+                     slot, handle, (unsigned)ret);
+        }
+        return 0;
+    }
+
+    /* Log the first read and each change to the current output fields.
+     * Byte 0 can clear while bytes 3..7 continue changing. */
+    if (!g_feedback_read_seen[slot] ||
+        memcmp(g_feedback_read_last[slot], remote, sizeof(g_feedback_read_last[slot])) != 0) {
+        memcpy(g_feedback_read_last[slot], remote, sizeof(g_feedback_read_last[slot]));
+        g_feedback_read_seen[slot] = 1;
+        log_line("vpad: slot %d remote output flag=%u motors=%u/%u light=%u,%u,%u",
+                 slot, remote[0], remote[3], remote[4], remote[5], remote[6], remote[7]);
+    }
+    return pad_feedback_parse_remote(remote, sizeof(remote), out);
+#else
+    return 0;
+#endif
 }
 
 void vpad_get_slot_info(int slot, vpad_slot_info_t *out)

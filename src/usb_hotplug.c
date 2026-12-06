@@ -283,6 +283,12 @@ static int usb_fs_recv_packet(usb_slot_device_t *dev, uint8_t *buffer, uint32_t 
     return 0;
 }
 
+static int is_sony_ds4_usb(const usb_slot_device_t *dev)
+{
+    return dev && dev->drv && dev->drv->type == CTRL_SONY_DS4 && dev->vid == 0x054C &&
+           (dev->pid == 0x05C4 || dev->pid == 0x09CC || dev->pid == 0x0BA0);
+}
+
 static int usb_fs_send_packet(usb_slot_device_t *dev, const uint8_t *buffer, uint32_t length, int timeout_ms)
 {
     if (!dev->use_fs || !dev->has_out) return -1;
@@ -373,6 +379,13 @@ static void *usb_reader_worker(void *arg)
     uint8_t last_raw[RAW_LOG_BYTES];
     int last_raw_len = 0;
     uint32_t reports = 0, unparsed = 0, last_buttons = 0;
+#ifdef __PROSPERO__
+    long ds4_feedback_at = 0;
+    int ds4_feedback_seen = 0;
+    int ds4_feedback_disabled = 0;
+    int ds4_feedback_fails = 0;
+    pad_feedback_t ds4_feedback_last = { 0 };
+#endif
 
     log_line("usb_hotplug: Reader thread started for slot %d (%s on %s)",
              dev->slot, dev->name, dev->dev_path);
@@ -536,6 +549,26 @@ static void *usb_reader_worker(void *arg)
             }
         }
 
+#ifdef __PROSPERO__
+        if (dev->use_fs && dev->has_out && is_sony_ds4_usb(dev) && !ds4_feedback_disabled &&
+            cur_time >= ds4_feedback_at) {
+            ds4_feedback_at = cur_time + 16;
+            pad_feedback_t feedback;
+            if (vpad_get_feedback(dev->slot, &feedback) &&
+                (!ds4_feedback_seen || memcmp(&feedback, &ds4_feedback_last, sizeof(feedback)) != 0)) {
+                uint8_t packet[DS4_USB_OUTPUT_LEN];
+                size_t packet_len = pad_feedback_build_ds4_usb(&feedback, packet);
+                if (packet_len && usb_fs_send_packet(dev, packet, (uint32_t)packet_len, 40) > 0) {
+                    ds4_feedback_last = feedback;
+                    ds4_feedback_seen = 1;
+                    ds4_feedback_fails = 0;
+                } else if (++ds4_feedback_fails >= 5) {
+                    ds4_feedback_disabled = 1;
+                    log_line("usb_hotplug: slot %d DS4 output refused 5 times; feedback disabled", dev->slot);
+                }
+            }
+        }
+#endif
         usleep(4000); /* ~250 Hz polling tick */
     }
 
