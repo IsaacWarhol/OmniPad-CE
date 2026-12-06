@@ -7,6 +7,7 @@
 #include <assert.h>
 
 #include "../src/pad_types.h"
+#include "../src/vpad_handle_utils.h"
 
 /* Replicate static helpers for unit testing */
 static inline int plausible_handle(int32_t h)
@@ -131,13 +132,6 @@ static void test_neutral_and_conversion(void)
     printf("OK!\n");
 }
 
-static int plausible_pad_client_handle_test(int32_t handle)
-{
-    /* libScePad client handles are opaque positive values, distinct from
-     * the small VDA return values used by InsertData. */
-    return handle > 0;
-}
-
 static void test_plausible_handle(void)
 {
     printf("Testing VDA and libScePad handle validation... ");
@@ -149,11 +143,11 @@ static void test_plausible_handle(void)
     assert(plausible_handle(63));
 
     /* A real scePadOpen-style handle: the previous <64 test rejected this. */
-    assert(plausible_pad_client_handle_test(0x030c0700));
-    assert(plausible_pad_client_handle_test(0x031a0401));
-    assert(!plausible_pad_client_handle_test(0));
-    assert(!plausible_pad_client_handle_test(-1));
-    assert(!plausible_pad_client_handle_test((int32_t)0x80920008u));
+    assert(vpad_client_handle_valid(0x030c0700));
+    assert(vpad_client_handle_valid(0x031a0401));
+    assert(!vpad_client_handle_valid(0));
+    assert(!vpad_client_handle_valid(-1));
+    assert(!vpad_client_handle_valid((int32_t)0x80920008u));
     printf("OK!\n");
 }
 
