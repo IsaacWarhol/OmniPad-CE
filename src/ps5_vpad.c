@@ -20,11 +20,16 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <pthread.h>
+#include <stdbool.h>
 
 #define VIRTUAL_DEVICE_DUALSENSE 3
 #define T_IDENTIFY               3000   /* ms to wait for DEVICE_ADDED */
 #define T_AMBIGUITY               300   /* ms after match before committing */
 #define LINE_MAX_LEN             1024
+
+#define MOTION_SETUP_SENSOR      (1u << 0)
+#define MOTION_SETUP_DEADBAND    (1u << 1)
+#define MOTION_SETUP_COMPLETE    (MOTION_SETUP_SENSOR | MOTION_SETUP_DEADBAND)
 
 #ifdef __PROSPERO__
 extern int32_t sceUserServiceInitialize(void *params);
@@ -35,6 +40,8 @@ extern int32_t sceUserServiceGetUserStatus(int32_t user_id, int32_t *status);
 extern int32_t scePadInit(void);
 extern int32_t scePadGetHandle(int32_t user_id, int32_t port_type, int32_t index);
 extern int32_t scePadSetProcessPrivilege(int32_t privilege);
+extern int32_t scePadSetMotionSensorState(int32_t handle, bool enable);
+extern int32_t scePadSetAngularVelocityDeadbandState(int32_t handle, bool enable);
 extern int32_t scePadVirtualDeviceAddDevice(void *param, int32_t deviceType);
 extern int32_t scePadVirtualDeviceInsertData(int32_t handle, const void *data);
 extern int32_t scePadVirtualDeviceDeleteDevice(int32_t handle);
@@ -69,6 +76,11 @@ typedef struct {
     uint32_t        inputs_received;
     int             consecutive_insert_errors;
     int             ps_pending_on_ready;
+    int32_t         motion_setup_handle;
+    uint8_t         motion_setup_flags;
+    long            motion_setup_at;
+    long            motion_setup_log_at;
+    uint8_t         motion_input_logged;
 } internal_slot_t;
 
 static internal_slot_t g_slots[MAX_SLOTS];
@@ -726,6 +738,54 @@ void vpad_poll(long now)
     }
 
 #ifdef __PROSPERO__
+    /* A virtual pad's client handle must explicitly enable its motion sensor. */
+    for (int i = 0; i < MAX_SLOTS; i++) {
+        int32_t motion_handle = -1;
+        pthread_mutex_lock(&g_vpad_mutex);
+        internal_slot_t *slot = &g_slots[i];
+        if (slot->status == VP_READY) {
+            motion_handle = plausible_handle(slot->alt_handle) ? slot->alt_handle :
+                            plausible_handle(slot->handle) ? slot->handle : -1;
+            if (motion_handle != slot->motion_setup_handle) {
+                slot->motion_setup_handle = motion_handle;
+                slot->motion_setup_flags = 0;
+                slot->motion_setup_at = 0;
+                slot->motion_setup_log_at = 0;
+            }
+            if (motion_handle > 0 &&
+                slot->motion_setup_flags != MOTION_SETUP_COMPLETE &&
+                now - slot->motion_setup_at >= 1000) {
+                slot->motion_setup_at = now;
+            } else {
+                motion_handle = -1;
+            }
+        } else {
+            motion_handle = -1;
+        }
+        pthread_mutex_unlock(&g_vpad_mutex);
+
+        if (motion_handle > 0) {
+            int32_t sensor_r = scePadSetMotionSensorState(motion_handle, true);
+            int32_t deadband_r = scePadSetAngularVelocityDeadbandState(motion_handle, false);
+            pthread_mutex_lock(&g_vpad_mutex);
+            slot = &g_slots[i];
+            if (slot->status == VP_READY && slot->motion_setup_handle == motion_handle) {
+                if (sensor_r == 0) slot->motion_setup_flags |= MOTION_SETUP_SENSOR;
+                if (deadband_r == 0) slot->motion_setup_flags |= MOTION_SETUP_DEADBAND;
+                if (now - slot->motion_setup_log_at >= 5000 ||
+                    slot->motion_setup_flags == MOTION_SETUP_COMPLETE) {
+                    slot->motion_setup_log_at = now;
+                    log_line("vpad: slot %d motion setup handle %d: sensor=%d deadband=%d (ready=%d)",
+                             i + 1, motion_handle, (int)sensor_r, (int)deadband_r,
+                             slot->motion_setup_flags == MOTION_SETUP_COMPLETE);
+                }
+            }
+            pthread_mutex_unlock(&g_vpad_mutex);
+        }
+    }
+#endif
+
+#ifdef __PROSPERO__
     /* Dynamic profile sync: detect when a user logs in and resolve active libScePad handle */
     static long s_last_user_sync = 0;
     if (now - s_last_user_sync > 500) {
@@ -927,6 +987,14 @@ void vpad_update(int slot, const pad_state_t *st)
     }
 
     if (g_slots[slot].status != VP_FREE) {
+        if (!g_slots[slot].motion_input_logged &&
+            (st->gyro[0] != 0 || st->gyro[1] != 0 || st->gyro[2] != 0 ||
+             st->accel[0] != 0 || st->accel[1] != 0 || st->accel[2] != 8192)) {
+            g_slots[slot].motion_input_logged = 1;
+            log_line("vpad: slot %d first motion input accel=%d,%d,%d gyro=%d,%d,%d",
+                     slot + 1, st->accel[0], st->accel[1], st->accel[2],
+                     st->gyro[0], st->gyro[1], st->gyro[2]);
+        }
         g_slots[slot].last_input = *st;
         g_slots[slot].last_raw_buttons = raw_buttons;
         g_slots[slot].raw_buttons_seen |= raw_buttons;
