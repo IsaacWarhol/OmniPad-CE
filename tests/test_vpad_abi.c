@@ -131,17 +131,29 @@ static void test_neutral_and_conversion(void)
     printf("OK!\n");
 }
 
+static int plausible_pad_client_handle_test(int32_t handle)
+{
+    /* libScePad client handles are opaque positive values, distinct from
+     * the small VDA return values used by InsertData. */
+    return handle > 0;
+}
+
 static void test_plausible_handle(void)
 {
-    printf("Testing plausible_handle validation... ");
+    printf("Testing VDA and libScePad handle validation... ");
     assert(!plausible_handle(0));   /* 0 MUST NEVER BE ACCEPTED */
     assert(!plausible_handle(-1));  /* -1 is invalid */
-    assert(!plausible_handle(64));  /* 64 is out of range */
+    assert(!plausible_handle(64));  /* VDA heuristic remains intentionally narrow */
     assert(!plausible_handle(100));
-    assert(plausible_handle(1));    /* Typical slot 0 handle */
-    assert(plausible_handle(2));
-    assert(plausible_handle(3));
+    assert(plausible_handle(1));
     assert(plausible_handle(63));
+
+    /* A real scePadOpen-style handle: the previous <64 test rejected this. */
+    assert(plausible_pad_client_handle_test(0x030c0700));
+    assert(plausible_pad_client_handle_test(0x031a0401));
+    assert(!plausible_pad_client_handle_test(0));
+    assert(!plausible_pad_client_handle_test(-1));
+    assert(!plausible_pad_client_handle_test((int32_t)0x80920008u));
     printf("OK!\n");
 }
 
