@@ -7,6 +7,7 @@
 #include <assert.h>
 
 #include "../src/pad_types.h"
+#include "../src/vpad_handle_utils.h"
 
 /* Replicate static helpers for unit testing */
 static inline int plausible_handle(int32_t h)
@@ -133,16 +134,31 @@ static void test_neutral_and_conversion(void)
 
 static void test_plausible_handle(void)
 {
-    printf("Testing plausible_handle validation... ");
+    printf("Testing VDA and libScePad handle validation... ");
     assert(!plausible_handle(0));   /* 0 MUST NEVER BE ACCEPTED */
     assert(!plausible_handle(-1));  /* -1 is invalid */
-    assert(!plausible_handle(64));  /* 64 is out of range */
+    assert(!plausible_handle(64));  /* VDA heuristic remains intentionally narrow */
     assert(!plausible_handle(100));
-    assert(plausible_handle(1));    /* Typical slot 0 handle */
-    assert(plausible_handle(2));
-    assert(plausible_handle(3));
+    assert(plausible_handle(1));
     assert(plausible_handle(63));
+
+    /* A real scePadOpen-style handle: the previous <64 test rejected this. */
+    assert(vpad_client_handle_valid(0x030c0700));
+    assert(vpad_client_handle_valid(0x031a0401));
+    assert(!vpad_client_handle_valid(0));
+    assert(!vpad_client_handle_valid(-1));
+    assert(!vpad_client_handle_valid((int32_t)0x80920008u));
     printf("OK!\n");
+}
+
+static void test_motion_device_id_match(void)
+{
+    printf("Testing VDA to game-client device ID matching... ");
+    assert(vpad_motion_device_id_matches(0, 0x5030d, 0x5030d));
+    assert(!vpad_motion_device_id_matches(0, 0x5030d, 0x5030e));
+    assert(!vpad_motion_device_id_matches(-1, 0x5030d, 0x5030d));
+    assert(!vpad_motion_device_id_matches(0, 0x5030d, 0));
+    printf("OK!\\n");
 }
 
 static void test_klog_parsing(void)
@@ -308,6 +324,7 @@ int main(void)
     test_abi_layout();
     test_neutral_and_conversion();
     test_plausible_handle();
+    test_motion_device_id_match();
     test_klog_parsing();
     test_prospero_sysctl_proc_parser();
     test_gip_ack_generation();

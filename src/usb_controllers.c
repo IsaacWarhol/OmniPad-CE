@@ -211,6 +211,24 @@ int usb_parse_input_report(usb_controller_type_t type, const uint8_t *data, size
 
         st->l2 = data[offset + 7];
         st->r2 = data[offset + 8];
+
+        /* USB report 0x01: temperature at 12, gyro at 13..18, accel at 19..24. */
+        if (len >= 25) {
+            int16_t gyro[3], accel[3];
+            int has_motion = 0;
+
+            for (int i = 0; i < 3; i++) {
+                gyro[i] = les16(data + 13 + i * 2);
+                accel[i] = les16(data + 19 + i * 2);
+                has_motion |= gyro[i] != 0 || accel[i] != 0;
+            }
+
+            /* Some DS4-shaped USB bridges leave the complete IMU block zeroed. */
+            if (has_motion) {
+                memcpy(st->gyro, gyro, sizeof(gyro));
+                memcpy(st->accel, accel, sizeof(accel));
+            }
+        }
         return 1;
     }
 
