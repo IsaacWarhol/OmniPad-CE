@@ -151,17 +151,14 @@ static void test_plausible_handle(void)
     printf("OK!\n");
 }
 
-static void test_shellui_open_handle_parsing(void)
+static void test_motion_device_id_match(void)
 {
-    printf("Testing SceShellUI virtual-pad handle parsing... ");
-    const char *line = "<118>[SceShellUI][Pss] Open Pad [0x000000000013030d, 0, 0]: ret=0x032a0401";
-    uint64_t device_id = 0;
-    int32_t handle = vpad_parse_shellui_open_handle(line, &device_id);
-    assert(handle == 0x032a0401);
-    assert(device_id == 0x13030dULL);
-    assert(vpad_parse_shellui_open_handle("<118>[SceShellCore] Open Pad [0x13030d, 0, 0]: ret=0x032a0401", &device_id) == -1);
-    assert(vpad_parse_shellui_open_handle("<118>[SceShellUI] Open Pad [0x13030d, 0, 0]: ret=0x80920008", &device_id) == -1);
-    printf("OK!\n");
+    printf("Testing VDA to game-client device ID matching... ");
+    assert(vpad_motion_device_id_matches(0, 0x5030d, 0x5030d));
+    assert(!vpad_motion_device_id_matches(0, 0x5030d, 0x5030e));
+    assert(!vpad_motion_device_id_matches(-1, 0x5030d, 0x5030d));
+    assert(!vpad_motion_device_id_matches(0, 0x5030d, 0));
+    printf("OK!\\n");
 }
 
 static void test_klog_parsing(void)
@@ -327,7 +324,7 @@ int main(void)
     test_abi_layout();
     test_neutral_and_conversion();
     test_plausible_handle();
-    test_shellui_open_handle_parsing();
+    test_motion_device_id_match();
     test_klog_parsing();
     test_prospero_sysctl_proc_parser();
     test_gip_ack_generation();

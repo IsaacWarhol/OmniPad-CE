@@ -74,8 +74,9 @@ typedef struct {
     uint32_t        inputs_received;
     int             consecutive_insert_errors;
     int             ps_pending_on_ready;
-    int32_t         motion_setup_handle;       /* SceShellUI client handle, not the VDA device_id */
+    int32_t         motion_setup_handle;       /* eboot.bin client handle, not the VDA device_id */
     int32_t         motion_setup_user_id;
+    int32_t         motion_setup_pid;
     int32_t         bound_user_id;
     long            last_bind_attempt_at;
     uint8_t         motion_setup_flags;
@@ -83,6 +84,8 @@ typedef struct {
     long            motion_setup_log_at;
     uint8_t         motion_input_logged;
     uint8_t         motion_insert_logged;
+    long            motion_input_log_at;
+    long            motion_insert_log_at;
 } internal_slot_t;
 
 static internal_slot_t g_slots[MAX_SLOTS];
@@ -103,8 +106,6 @@ static long g_t_add = 0, g_t_match = 0;
 static int g_matches = 0;
 static uint64_t g_match_dev = 0;
 static int g_klog_handle = -1;
-static int32_t g_klog_shellui_handle = -1;
-static uint64_t g_klog_shellui_device_id;
 static int g_log_fd = -1;
 static int g_log_is_dev = 0;
 static char g_line[LINE_MAX_LEN];
@@ -188,11 +189,14 @@ static void vpad_recycle_slot_locked(int slot)
     s->ps_pending_on_ready = pending_ps;
     s->motion_setup_handle = -1;
     s->motion_setup_user_id = -1;
+    s->motion_setup_pid = -1;
     s->bound_user_id = -1;
     s->last_bind_attempt_at = 0;
     s->motion_setup_log_at = 0;
     s->motion_input_logged = 0;
     s->motion_insert_logged = 0;
+    s->motion_input_log_at = 0;
+    s->motion_insert_log_at = 0;
     s->conn_type = saved_type;
     snprintf(s->name, sizeof(s->name), "%s", saved_name);
     pad_state_neutral(&s->pad_state);
@@ -474,15 +478,6 @@ static void poll_kernel_log(void)
                 log_line("vpad: captured Open Pad handle %d from klog", kh);
             }
 
-            uint64_t opened_device_id = 0;
-            int32_t shellui_handle = vpad_parse_shellui_open_handle(g_line, &opened_device_id);
-            if (vpad_client_handle_valid(shellui_handle) && g_pending >= 0) {
-                g_klog_shellui_handle = shellui_handle;
-                g_klog_shellui_device_id = opened_device_id;
-                log_line("vpad: captured SceShellUI client handle %d for device 0x%llx",
-                         shellui_handle, (unsigned long long)opened_device_id);
-            }
-
             uint64_t dev = parse_device_id_from_klog(g_line);
             if (dev && g_pending >= 0) {
                 if (g_matches == 0) {
@@ -564,6 +559,7 @@ int vpad_add(int slot, pad_conn_type_t type, const char *name)
     g_slots[slot].alt_handle = -1;
     g_slots[slot].motion_setup_handle = -1;
     g_slots[slot].motion_setup_user_id = -1;
+    g_slots[slot].motion_setup_pid = -1;
     g_slots[slot].bound_user_id = -1;
     g_slots[slot].conn_type = type;
     if (name) snprintf(g_slots[slot].name, sizeof(g_slots[slot].name), "%s", name);
@@ -625,8 +621,6 @@ static void start_identification(int slot)
     g_matches = 0;
     g_match_dev = 0;
     g_klog_handle = -1;
-    g_klog_shellui_handle = -1;
-    g_klog_shellui_device_id = 0;
     g_klog_lines = 0;
     g_klog_shown = 0;
 
@@ -706,15 +700,6 @@ static void finish_identification(long now)
 
     if (g_matches == 1) {
         s->device_id = g_match_dev;
-        if (vpad_client_handle_valid(g_klog_shellui_handle) &&
-            g_klog_shellui_device_id == s->device_id) {
-            s->motion_setup_handle = g_klog_shellui_handle;
-            log_line("vpad: slot %d using SceShellUI motion handle %d for device 0x%llx",
-                     slot + 1, s->motion_setup_handle, (unsigned long long)s->device_id);
-        } else {
-            log_line("vpad: slot %d no SceShellUI Open Pad handle found for device 0x%llx",
-                     slot + 1, (unsigned long long)s->device_id);
-        }
     } else {
         log_line("vpad: slot %d device_id not uniquely resolved in klog (%d matches, %d lines read)",
                  slot, g_matches, g_klog_lines);
@@ -823,7 +808,8 @@ void vpad_poll(long now)
 
         for (int i = 0; i < MAX_SLOTS; i++) {
             int32_t motion_user = -1;
-            int32_t motion_handle = -1;
+            uint64_t motion_device_id = 0;
+            int is_ds4 = 0;
             int configure_motion = 0;
             int do_bind = 0;
             uint64_t bind_device_id = 0;
@@ -839,6 +825,11 @@ void vpad_poll(long now)
                 }
 
                 motion_user = slot->user_id;
+                motion_device_id = slot->device_id;
+                is_ds4 = slot->last_input.vid == 0x054c &&
+                         (slot->last_input.pid == 0x05c4 ||
+                          slot->last_input.pid == 0x09cc);
+
                 if (motion_user > 0 && login_r == 0 &&
                     user_is_in_login_list(motion_user, login) &&
                     slot->device_id > 0 && slot->bound_user_id != motion_user &&
@@ -849,16 +840,29 @@ void vpad_poll(long now)
                     bind_user_id = motion_user;
                 }
 
-                if (slot->motion_setup_user_id != motion_user) {
+                if (is_ds4 && slot->motion_setup_user_id != motion_user) {
                     slot->motion_setup_user_id = motion_user;
+                    slot->motion_setup_handle = -1;
+                    slot->motion_setup_pid = -1;
                     slot->motion_setup_flags = 0;
                     slot->motion_setup_at = 0;
                     slot->motion_setup_log_at = 0;
                 }
 
-                motion_handle = slot->motion_setup_handle;
-                if (motion_handle > 0 &&
-                    slot->motion_setup_flags != MOTION_SETUP_COMPLETE &&
+                if (is_ds4 && slot->motion_setup_pid > 0 &&
+                    kill((pid_t)slot->motion_setup_pid, 0) != 0 && errno == ESRCH) {
+                    log_line("vpad: slot %d title process %d exited; retrying game motion setup",
+                             i + 1, slot->motion_setup_pid);
+                    slot->motion_setup_handle = -1;
+                    slot->motion_setup_pid = -1;
+                    slot->motion_setup_flags = 0;
+                    slot->motion_setup_at = 0;
+                    slot->motion_setup_log_at = 0;
+                }
+
+                if (is_ds4 &&
+                    (slot->motion_setup_pid <= 0 ||
+                     slot->motion_setup_flags != MOTION_SETUP_COMPLETE) &&
                     now - slot->motion_setup_at >= 1000) {
                     slot->motion_setup_at = now;
                     configure_motion = 1;
@@ -884,26 +888,34 @@ void vpad_poll(long now)
                 }
             }
 
-            if (configure_motion && motion_handle > 0 &&
-                motion_user > 0 && login_r == 0 && user_is_in_login_list(motion_user, login)) {
-                int32_t sensor_r = -1;
-                int32_t deadband_r = -1;
-                int setup_r = shellui_set_motion_state(motion_handle, &sensor_r, &deadband_r);
-                if (setup_r != 0) {
-                    sensor_r = setup_r;
-                    deadband_r = setup_r;
-                }
+            if (configure_motion && motion_user > 0 && motion_device_id > 0 &&
+                login_r == 0 && user_is_in_login_list(motion_user, login)) {
+                shellui_game_motion_result_t motion_result;
+                int setup_r = shellui_inject_game_motion_state(
+                    motion_user, (uint32_t)motion_device_id, &motion_result);
                 pthread_mutex_lock(&g_vpad_mutex);
                 slot = &g_slots[i];
-                if (slot->status == VP_READY && slot->motion_setup_handle == motion_handle) {
-                    if (sensor_r == 0) slot->motion_setup_flags |= MOTION_SETUP_SENSOR;
-                    if (deadband_r == 0) slot->motion_setup_flags |= MOTION_SETUP_DEADBAND;
-                    if (now - slot->motion_setup_log_at >= 5000 ||
-                        slot->motion_setup_flags == MOTION_SETUP_COMPLETE) {
+                if (slot->status == VP_READY && slot->user_id == motion_user &&
+                    slot->device_id == motion_device_id) {
+                    if (setup_r == 0) {
+                        slot->motion_setup_handle = motion_result.handle;
+                        slot->motion_setup_pid = motion_result.pid;
+                        slot->motion_setup_flags = MOTION_SETUP_COMPLETE;
                         slot->motion_setup_log_at = now;
-                        log_line("vpad: slot %d SceShellUI motion setup handle %d: sensor=%d deadband=%d (ready=%d)",
-                                 i + 1, motion_handle, (int)sensor_r, (int)deadband_r,
-                                 slot->motion_setup_flags == MOTION_SETUP_COMPLETE);
+                        log_line("vpad: slot %d game motion ready pid=%d user=0x%08x index=%d handle=%d device=0x%08x sensor=%d deadband=%d",
+                                 i + 1, motion_result.pid, (unsigned)motion_user,
+                                 motion_result.pad_index, motion_result.handle,
+                                 motion_result.observed_device_id,
+                                 motion_result.sensor_result, motion_result.deadband_result);
+                    } else if (now - slot->motion_setup_log_at >= 5000) {
+                        slot->motion_setup_log_at = now;
+                        log_line("vpad: slot %d game motion pending rc=%d pid=%d user=0x%08x vda=0x%08x candidates=%d last[index=%d get=%d handle=%d deviceId=%d id=0x%08x] sensor=%d deadband=%d",
+                                 i + 1, setup_r, motion_result.pid, (unsigned)motion_user,
+                                 (uint32_t)motion_device_id, motion_result.candidates,
+                                 motion_result.last_index, motion_result.last_get_handle_result,
+                                 motion_result.last_handle, motion_result.last_device_id_result,
+                                 motion_result.last_observed_device_id,
+                                 motion_result.sensor_result, motion_result.deadband_result);
                     }
                 }
                 pthread_mutex_unlock(&g_vpad_mutex);
@@ -946,6 +958,12 @@ void vpad_poll(long now)
             int log_first_motion_insert = !g_slots[i].motion_insert_logged &&
                 (d.angvel_x != 0.0f || d.angvel_y != 0.0f || d.angvel_z != 0.0f ||
                  d.accel_x != 0.0f || d.accel_y != 0.0f || d.accel_z != 1.0f);
+            int log_motion_sample =
+                d.angvel_x > 0.0001f || d.angvel_x < -0.0001f ||
+                d.angvel_y > 0.0001f || d.angvel_y < -0.0001f ||
+                d.angvel_z > 0.0001f || d.angvel_z < -0.0001f ||
+                d.accel_x > 0.01f || d.accel_x < -0.01f ||
+                d.accel_y > 0.01f || d.accel_y < -0.01f;
             g_slots[i].packets_injected++;
             pthread_mutex_unlock(&g_vpad_mutex);
 
@@ -975,6 +993,12 @@ void vpad_poll(long now)
                     g_slots[i].motion_insert_logged = 1;
                     log_line("vpad: slot %d first motion InsertData accepted via VDA handle %d: accel=%.3f,%.3f,%.3f gyro=%.4f,%.4f,%.4f",
                              i + 1, accepted_handle, d.accel_x, d.accel_y, d.accel_z,
+                             d.angvel_x, d.angvel_y, d.angvel_z);
+                }
+                if (log_motion_sample && now - g_slots[i].motion_insert_log_at >= 1000) {
+                    g_slots[i].motion_insert_log_at = now;
+                    log_line("vpad: slot %d motion InsertData sample accel=%.3f,%.3f,%.3f gyro=%.4f,%.4f,%.4f",
+                             i + 1, d.accel_x, d.accel_y, d.accel_z,
                              d.angvel_x, d.angvel_y, d.angvel_z);
                 }
             } else {
@@ -1096,11 +1120,18 @@ void vpad_update(int slot, const pad_state_t *st)
     }
 
     if (g_slots[slot].status != VP_FREE) {
-        if (!g_slots[slot].motion_input_logged &&
-            (st->gyro[0] != 0 || st->gyro[1] != 0 || st->gyro[2] != 0 ||
-             st->accel[0] != 0 || st->accel[1] != 0 || st->accel[2] != 8192)) {
+        int has_motion = st->gyro[0] != 0 || st->gyro[1] != 0 || st->gyro[2] != 0 ||
+                         st->accel[0] != 0 || st->accel[1] != 0 || st->accel[2] != 8192;
+        long input_now = now_ms();
+        if (has_motion && !g_slots[slot].motion_input_logged) {
             g_slots[slot].motion_input_logged = 1;
             log_line("vpad: slot %d first motion input accel=%d,%d,%d gyro=%d,%d,%d",
+                     slot + 1, st->accel[0], st->accel[1], st->accel[2],
+                     st->gyro[0], st->gyro[1], st->gyro[2]);
+        }
+        if (has_motion && input_now - g_slots[slot].motion_input_log_at >= 1000) {
+            g_slots[slot].motion_input_log_at = input_now;
+            log_line("vpad: slot %d motion input sample accel=%d,%d,%d gyro=%d,%d,%d",
                      slot + 1, st->accel[0], st->accel[1], st->accel[2],
                      st->gyro[0], st->gyro[1], st->gyro[2]);
         }
@@ -1251,6 +1282,8 @@ int vpad_rebind_user(int slot, int32_t user_id)
     uint64_t dev_id = s->device_id;
     int32_t handle = s->handle;
     s->motion_setup_user_id = target_user;
+    s->motion_setup_handle = -1;
+    s->motion_setup_pid = -1;
     s->motion_setup_flags = 0;
     s->motion_setup_at = 0;
     s->motion_setup_log_at = 0;

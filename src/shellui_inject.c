@@ -89,24 +89,25 @@ void restore_privileges(void)
 #endif
 }
 
+#define PROCESS_SCAN_BUFFER_SIZE (128u * 1024u)
+
+static uint8_t g_process_scan_buffer[PROCESS_SCAN_BUFFER_SIZE];
+static pthread_mutex_t g_process_scan_mutex = PTHREAD_MUTEX_INITIALIZER;
+
 pid_t find_process_by_name(const char *name)
 {
     int mib[4] = { 1, 14, 8, 0 }; /* CTL_KERN, KERN_PROC, KERN_PROC_PROC, 0 */
-    size_t size = 0;
-    uint8_t *buf = NULL;
+    size_t size = sizeof(g_process_scan_buffer);
     pid_t found_pid = -1;
 
-    if (sysctl(mib, 4, NULL, &size, NULL, 0) != 0 || size == 0) return -1;
-    size += 4096; /* Headroom for processes spawned between calls */
-    buf = (uint8_t *)malloc(size);
-    if (!buf) return -1;
-
-    if (sysctl(mib, 4, buf, &size, NULL, 0) == 0) {
-        uint8_t *ptr = buf;
-        while (ptr + 8 < buf + size) {
+    if (!name || !name[0]) return -1;
+    pthread_mutex_lock(&g_process_scan_mutex);
+    if (sysctl(mib, 4, g_process_scan_buffer, &size, NULL, 0) == 0) {
+        uint8_t *ptr = g_process_scan_buffer;
+        while (ptr + 8 < g_process_scan_buffer + size) {
             int stride = *(int *)ptr;
             if (stride < 64 || stride > 4096) break;
-            if (ptr + stride > buf + size) break;
+            if (ptr + stride > g_process_scan_buffer + size) break;
 
             pid_t pid = *(pid_t *)(ptr + 72);
             const char *tdname = (const char *)(ptr + 447);
@@ -116,18 +117,17 @@ pid_t find_process_by_name(const char *name)
             if (tdname[0] && (strcmp(tdname, name) == 0 || strstr(tdname, name) != NULL)) match = 1;
             if (!match && ki->ki_comm[0] && (strcmp(ki->ki_comm, name) == 0 || strstr(ki->ki_comm, name) != NULL)) match = 1;
 
-            if (pid > 0 && match) {
-                if (found_pid < 0 || pid < found_pid) {
-                    found_pid = pid;
-                }
-            }
+            if (pid > 0 && match && (found_pid < 0 || pid < found_pid))
+                found_pid = pid;
             ptr += stride;
         }
+    } else {
+        log_line("inject: process scan for '%s' failed (%s)", name, strerror(errno));
     }
-    free(buf);
-    if (found_pid > 0) {
+    pthread_mutex_unlock(&g_process_scan_mutex);
+
+    if (found_pid > 0)
         log_line("inject: found '%s' at pid %d", name, found_pid);
-    }
     return found_pid;
 }
 
@@ -506,72 +506,135 @@ static int call_remote_mbus(const char *proc_name, const char *sym, uint64_t a1,
 }
 
 
-static int shellui_motion_unlocked(int32_t handle, int32_t *sensor_result, int32_t *deadband_result)
+
+static int game_motion_unlocked(int32_t user_id, uint32_t vda_device_id,
+                                shellui_game_motion_result_t *out)
 {
 #ifdef __PROSPERO__
     pid_t pid;
-    intptr_t fn_sensor, fn_deadband, trap;
+    intptr_t fn_get_handle, fn_get_device_id, fn_sensor, fn_deadband, trap;
+    struct reg regs;
+    intptr_t output_address;
     uint8_t original_byte = 0x90;
     uint8_t breakpoint = 0xCC;
     int attached = 0;
     int patched = 0;
-    int64_t sensor = -1;
-    int64_t deadband = -1;
+    int matched = 0;
+    int result = -1;
 
-    if (handle <= 0 || !sensor_result || !deadband_result) return -1;
-    pid = find_process_by_name("SceShellUI");
+    if (!out) return -1;
+    memset(out, 0, sizeof(*out));
+    out->pid = -1;
+    out->handle = -1;
+    out->pad_index = -1;
+    out->device_id_result = -1;
+    out->observed_device_id = UINT32_MAX;
+    out->sensor_result = -1;
+    out->deadband_result = -1;
+    out->last_index = -1;
+    out->last_get_handle_result = -1;
+    out->last_handle = -1;
+    out->last_device_id_result = -1;
+    out->last_observed_device_id = UINT32_MAX;
+    if (user_id <= 0 || vda_device_id == 0) return -1;
+
+    pid = find_process_by_name("eboot.bin");
     if (pid <= 0) return -1;
-    if (sys_ptrace_wrap(PT_ATTACH, pid, 0, 0) != 0) {
-        log_line("inject: failed to attach to SceShellUI for motion setup (%s)", strerror(errno));
-        return -1;
-    }
+    out->pid = (int32_t)pid;
+
+    if (sys_ptrace_wrap(PT_ATTACH, pid, 0, 0) != 0) return -1;
     attached = 1;
     waitpid(pid, NULL, 0);
 
+    fn_get_handle = resolve_process_symbol(pid, "libScePad", "scePadGetHandle");
+    fn_get_device_id = resolve_process_symbol(pid, "libScePad", "scePadGetDeviceId");
     fn_sensor = resolve_process_symbol(pid, "libScePad", "scePadSetMotionSensorState");
     fn_deadband = resolve_process_symbol(pid, "libScePad", "scePadSetAngularVelocityDeadbandState");
     trap = find_code_cave(pid, "libScePad");
-    if (!fn_sensor || !fn_deadband || !trap) {
-        log_line("inject: SceShellUI motion symbols or code cave not resolved");
+    if (!fn_get_handle || !fn_get_device_id || !fn_sensor || !fn_deadband || !trap) {
+        log_line("inject: game pid %d is missing libScePad motion symbols or code cave", pid);
         goto cleanup;
     }
+
+    if (sys_ptrace_wrap(PT_GETREGS, pid, (caddr_t)&regs, 0) != 0)
+        goto cleanup;
+    /* pt_call_remote reserves 256 bytes below RSP for its target-side call. */
+    output_address = ((regs.r_rsp - 256) & ~(intptr_t)0xF) + 16;
 
     kernel_set_vmem_protection(pid, trap, 16, PROT_READ | PROT_WRITE | PROT_EXEC);
-    if (pt_io_rw(pid, PIOD_READ_D, trap, &original_byte, 1) != 0) {
-        log_line("inject: unable to read SceShellUI motion breakpoint byte");
+    if (pt_io_rw(pid, PIOD_READ_D, trap, &original_byte, 1) != 0)
         goto cleanup;
-    }
-    if (pt_io_rw(pid, PIOD_WRITE_D, trap, &breakpoint, 1) != 0) {
-        log_line("inject: unable to install SceShellUI motion breakpoint");
+    if (pt_io_rw(pid, PIOD_WRITE_D, trap, &breakpoint, 1) != 0)
         goto cleanup;
-    }
     patched = 1;
 
-    sensor = pt_call_remote(pid, fn_sensor, trap, (uint64_t)(uint32_t)handle, 1, 0);
-    deadband = pt_call_remote(pid, fn_deadband, trap, (uint64_t)(uint32_t)handle, 0, 0);
+    for (int index = 0; index < 8; index++) {
+        int64_t candidate = pt_call_remote(pid, fn_get_handle, trap,
+                                           (uint64_t)(uint32_t)user_id,
+                                           0, (uint64_t)index);
+        out->last_index = index;
+        out->last_get_handle_result = (int32_t)candidate;
+        if (candidate < 0) continue;
+
+        int32_t observed_id = -1;
+        if (pt_io_rw(pid, PIOD_WRITE_D, output_address,
+                     &observed_id, sizeof(observed_id)) != 0)
+            continue;
+        int64_t device_id_result = pt_call_remote(pid, fn_get_device_id, trap,
+                                                  (uint64_t)(uint32_t)candidate,
+                                                  (uint64_t)output_address, 0);
+        if (device_id_result == 0 &&
+            pt_io_rw(pid, PIOD_READ_D, output_address,
+                     &observed_id, sizeof(observed_id)) != 0)
+            device_id_result = -1;
+
+        out->candidates++;
+        out->last_handle = (int32_t)candidate;
+        out->last_device_id_result = (int32_t)device_id_result;
+        out->last_observed_device_id = (uint32_t)observed_id;
+        if (vpad_motion_device_id_matches((int32_t)device_id_result,
+                                          (uint32_t)observed_id, vda_device_id)) {
+            out->handle = (int32_t)candidate;
+            out->pad_index = index;
+            out->device_id_result = 0;
+            out->observed_device_id = (uint32_t)observed_id;
+            matched = 1;
+            break;
+        }
+    }
+
+    if (!matched) {
+        result = -2;
+        goto cleanup;
+    }
+
+    out->sensor_result = (int32_t)pt_call_remote(
+        pid, fn_sensor, trap, (uint64_t)(uint32_t)out->handle, 1, 0);
+    out->deadband_result = (int32_t)pt_call_remote(
+        pid, fn_deadband, trap, (uint64_t)(uint32_t)out->handle, 0, 0);
+    result = (out->sensor_result == 0 && out->deadband_result == 0) ? 0 : -3;
 
 cleanup:
     if (patched && pt_io_rw(pid, PIOD_WRITE_D, trap, &original_byte, 1) != 0)
-        log_line("inject: failed to restore SceShellUI motion breakpoint byte");
+        log_line("inject: failed to restore game libScePad breakpoint byte");
     if (attached && sys_ptrace_wrap(PT_DETACH, pid, (caddr_t)1, 0) != 0)
-        log_line("inject: failed to detach SceShellUI after motion setup");
-    *sensor_result = (int32_t)sensor;
-    *deadband_result = (int32_t)deadband;
-    return patched ? 0 : -1;
+        log_line("inject: failed to detach game pid %d after motion setup", pid);
+    return result;
 #else
-    (void)handle;
-    if (sensor_result) *sensor_result = 0;
-    if (deadband_result) *deadband_result = 0;
-    return 0;
+    (void)user_id;
+    (void)vda_device_id;
+    if (out) memset(out, 0, sizeof(*out));
+    return -1;
 #endif
 }
 
-int shellui_set_motion_state(int32_t handle, int32_t *sensor_result, int32_t *deadband_result)
+int shellui_inject_game_motion_state(int32_t user_id, uint32_t vda_device_id,
+                                     shellui_game_motion_result_t *out)
 {
     int result;
-    if (!sensor_result || !deadband_result || handle <= 0) return -1;
+    if (!out) return -1;
     pthread_mutex_lock(&g_ptrace_mutex);
-    result = shellui_motion_unlocked(handle, sensor_result, deadband_result);
+    result = game_motion_unlocked(user_id, vda_device_id, out);
     pthread_mutex_unlock(&g_ptrace_mutex);
     return result;
 }
