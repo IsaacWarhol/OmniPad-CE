@@ -2,6 +2,7 @@
 #include "log.h"
 #include "pad_types.h"
 #include "util.h"
+#include "vpad_handle_utils.h"
 
 #include <stdio.h>
 #include <stdlib.h>

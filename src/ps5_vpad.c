@@ -907,21 +907,15 @@ void vpad_poll(long now)
                                  motion_result.pad_index, motion_result.handle,
                                  motion_result.observed_device_id,
                                  motion_result.sensor_result, motion_result.deadband_result);
-                    } else {
-                        slot->motion_setup_pid = motion_result.pid;
-                        slot->motion_setup_handle = -1;
-                        slot->motion_setup_flags = 0;
-                        slot->motion_setup_at = now + (motion_result.pid > 0 ? 4000 : 1000);
-                        if (now - slot->motion_setup_log_at >= 5000) {
-                            slot->motion_setup_log_at = now;
-                            log_line("vpad: slot %d game motion pending rc=%d pid=%d user=0x%08x vda=0x%08x candidates=%d last[index=%d get=%d handle=%d deviceId=%d id=0x%08x] sensor=%d deadband=%d",
-                                     i + 1, setup_r, motion_result.pid, (unsigned)motion_user,
-                                     (uint32_t)motion_device_id, motion_result.candidates,
-                                     motion_result.last_index, motion_result.last_get_handle_result,
-                                     motion_result.last_handle, motion_result.last_device_id_result,
-                                     motion_result.last_observed_device_id,
-                                     motion_result.sensor_result, motion_result.deadband_result);
-                        }
+                    } else if (now - slot->motion_setup_log_at >= 5000) {
+                        slot->motion_setup_log_at = now;
+                        log_line("vpad: slot %d game motion pending rc=%d pid=%d user=0x%08x vda=0x%08x candidates=%d last[index=%d get=%d handle=%d deviceId=%d id=0x%08x] sensor=%d deadband=%d",
+                                 i + 1, setup_r, motion_result.pid, (unsigned)motion_user,
+                                 (uint32_t)motion_device_id, motion_result.candidates,
+                                 motion_result.last_index, motion_result.last_get_handle_result,
+                                 motion_result.last_handle, motion_result.last_device_id_result,
+                                 motion_result.last_observed_device_id,
+                                 motion_result.sensor_result, motion_result.deadband_result);
                     }
                 }
                 pthread_mutex_unlock(&g_vpad_mutex);

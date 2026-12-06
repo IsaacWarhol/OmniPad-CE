@@ -158,7 +158,7 @@ static void test_motion_device_id_match(void)
     assert(!vpad_motion_device_id_matches(0, 0x5030d, 0x5030e));
     assert(!vpad_motion_device_id_matches(-1, 0x5030d, 0x5030d));
     assert(!vpad_motion_device_id_matches(0, 0x5030d, 0));
-    printf("OK!\n");
+    printf("OK!\\n");
 }
 
 static void test_klog_parsing(void)
