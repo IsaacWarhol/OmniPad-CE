@@ -32,13 +32,13 @@ jobs:
         env:
           PS5_PAYLOAD_SDK: /opt/ps5-payload-sdk
         run: |
-          make -f ps5.mk VERSION=1.7.3-ds4-feedback BUILD_NUM=103 2>&1 | tee build.log
+          make -f ps5.mk VERSION=1.7.3-ds4-feedback BUILD_NUM=104 2>&1 | tee build.log
           test "${PIPESTATUS[0]}" -eq 0
           if grep -n "warning:" build.log; then
             echo "::error::the payload build has warnings"
             exit 1
           fi
-          mv dist/OmniPad-CE.elf dist/OmniPad-CE-b103-test-ds4-feedback.elf
+          mv dist/OmniPad-CE.elf dist/OmniPad-CE-b104-test-ds4-feedback.elf
 
       - name: Dashboard scripts parse
         run: |
@@ -55,7 +55,7 @@ jobs:
       - name: Upload DS4 feedback test ELF
         uses: actions/upload-artifact@v4
         with:
-          name: OmniPad-CE-b103-test-ds4-feedback
-          path: dist/OmniPad-CE-b103-test-ds4-feedback.elf
+          name: OmniPad-CE-b104-test-ds4-feedback
+          path: dist/OmniPad-CE-b104-test-ds4-feedback.elf
           if-no-files-found: error
           retention-days: 14
