@@ -379,6 +379,7 @@ static void *usb_reader_worker(void *arg)
     uint8_t last_raw[RAW_LOG_BYTES];
     int last_raw_len = 0;
     uint32_t reports = 0, unparsed = 0, last_buttons = 0;
+    int ds4_motion_logged = 0;
 #ifdef __PROSPERO__
     long ds4_feedback_at = 0;
     int ds4_feedback_seen = 0;
@@ -504,6 +505,14 @@ static void *usb_reader_worker(void *arg)
                             st.buttons, st.lx, st.ly, st.rx, st.ry, st.l2, st.r2);
             }
             if (parsed) {
+                if (!ds4_motion_logged && dev->drv && dev->drv->type == CTRL_SONY_DS4 &&
+                    (st.gyro[0] != 0 || st.gyro[1] != 0 || st.gyro[2] != 0 ||
+                     st.accel[0] != 0 || st.accel[1] != 0 || st.accel[2] != 8192)) {
+                    ds4_motion_logged = 1;
+                    log_line("usb_hotplug: slot %d first DS4 motion decoded accel=%d,%d,%d gyro=%d,%d,%d",
+                             dev->slot + 1, st.accel[0], st.accel[1], st.accel[2],
+                             st.gyro[0], st.gyro[1], st.gyro[2]);
+                }
                 st.conn_type = dev->conn_type;
                 st.vid = dev->vid;
                 st.pid = dev->pid;
