@@ -7,22 +7,29 @@ static int failures, checks;
 
 #define CHECK(cond, ...) do { checks++; if (!(cond)) { failures++; printf("FAIL: " __VA_ARGS__); printf("\n"); } } while (0)
 
-static void test_pad_feedback_parseRemote_ignoresBufferWithoutUpdateFlag(void)
+static void test_pad_feedback_parseRemote_acceptsChangingValuesWhenFlagIsClear(void)
 {
-    /* arrange */
+    /* arrange: this matches the PS5 13.42 log, where byte 0 is clear while
+       light-bar RGB and motor values continue changing. */
     uint8_t remote[VPAD_REMOTE_SETTING_LEN] = { 0 };
-    pad_feedback_t out = { 1, 2, 3, 4, 5 };
+    remote[3] = 0x00;
+    remote[4] = 0xC2;
+    remote[5] = 0xE9;
+    remote[6] = 0x00;
+    remote[7] = 0x97;
+    pad_feedback_t out = { 0 };
 
     /* act */
     int ok = pad_feedback_parse_remote(remote, sizeof(remote), &out);
 
     /* assert */
-    CHECK(!ok, "a buffer without the update flag is not forwarded");
-    CHECK(out.strong == 1 && out.weak == 2 && out.r == 3 && out.g == 4 && out.b == 5,
-          "a buffer without an update leaves the previous output untouched");
+    CHECK(ok, "a clear update flag does not discard current feedback values");
+    CHECK(out.strong == 0x00 && out.weak == 0xC2, "motor values are read while byte 0 is zero");
+    CHECK(out.r == 0xE9 && out.g == 0x00 && out.b == 0x97,
+          "light-bar RGB is read while byte 0 is zero");
 }
 
-static void test_pad_feedback_parseRemote_readsMotorsAndRgbWhenFlagSet(void)
+static void test_pad_feedback_parseRemote_acceptsValuesWhenFlagIsSet(void)
 {
     /* arrange */
     uint8_t remote[VPAD_REMOTE_SETTING_LEN] = { 0 };
@@ -38,31 +45,30 @@ static void test_pad_feedback_parseRemote_readsMotorsAndRgbWhenFlagSet(void)
     int ok = pad_feedback_parse_remote(remote, sizeof(remote), &out);
 
     /* assert */
-    CHECK(ok, "a fresh remote-setting buffer is accepted");
+    CHECK(ok, "a set update flag is also accepted");
     CHECK(out.strong == 0xA1 && out.weak == 0xB2, "the strong and weak motor levels are read from bytes 3 and 4");
     CHECK(out.r == 0xC3 && out.g == 0xD4 && out.b == 0xE5, "the light-bar RGB values are read from bytes 5 to 7");
 }
 
-static void test_pad_feedback_parseRemote_acceptsAllZeroOutputWithFlag(void)
+static void test_pad_feedback_parseRemote_acceptsAllZeroOutput(void)
 {
     /* arrange */
     uint8_t remote[VPAD_REMOTE_SETTING_LEN] = { 0 };
-    remote[0] = 1;
     pad_feedback_t out = { 1, 2, 3, 4, 5 };
 
     /* act */
     int ok = pad_feedback_parse_remote(remote, sizeof(remote), &out);
 
     /* assert */
-    CHECK(ok, "an all-zero output is valid when the update flag is set");
+    CHECK(ok, "an all-zero output is a valid current state");
     CHECK(out.strong == 0 && out.weak == 0 && out.r == 0 && out.g == 0 && out.b == 0,
-          "the zero output turns both motors and the light bar off");
+          "zero output clears both motors and the light bar");
 }
 
 static void test_pad_feedback_parseRemote_rejectsShortBuffer(void)
 {
     /* arrange */
-    uint8_t remote[7] = { 1 };
+    uint8_t remote[7] = { 0 };
     pad_feedback_t out = { 1, 2, 3, 4, 5 };
 
     /* act */
@@ -96,9 +102,9 @@ static void test_pad_feedback_buildDs4Usb_setsMotorAndLightFlags(void)
 
 int main(void)
 {
-    test_pad_feedback_parseRemote_ignoresBufferWithoutUpdateFlag();
-    test_pad_feedback_parseRemote_readsMotorsAndRgbWhenFlagSet();
-    test_pad_feedback_parseRemote_acceptsAllZeroOutputWithFlag();
+    test_pad_feedback_parseRemote_acceptsChangingValuesWhenFlagIsClear();
+    test_pad_feedback_parseRemote_acceptsValuesWhenFlagIsSet();
+    test_pad_feedback_parseRemote_acceptsAllZeroOutput();
     test_pad_feedback_parseRemote_rejectsShortBuffer();
     test_pad_feedback_buildDs4Usb_setsMotorAndLightFlags();
     printf("test_pad_feedback: %d checks, %d failures\n", checks, failures);
