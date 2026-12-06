@@ -161,7 +161,7 @@ static void test_shellui_open_handle_parsing(void)
     assert(device_id == 0x13030dULL);
     assert(vpad_parse_shellui_open_handle("<118>[SceShellCore] Open Pad [0x13030d, 0, 0]: ret=0x032a0401", &device_id) == -1);
     assert(vpad_parse_shellui_open_handle("<118>[SceShellUI] Open Pad [0x13030d, 0, 0]: ret=0x80920008", &device_id) == -1);
-    printf("OK!\\n");
+    printf("OK!\n");
 }
 
 static void test_klog_parsing(void)

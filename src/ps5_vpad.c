@@ -190,8 +190,6 @@ static void vpad_recycle_slot_locked(int slot)
     s->motion_setup_user_id = -1;
     s->bound_user_id = -1;
     s->last_bind_attempt_at = 0;
-    s->motion_setup_flags = 0;
-    s->motion_setup_at = 0;
     s->motion_setup_log_at = 0;
     s->motion_input_logged = 0;
     s->motion_insert_logged = 0;
