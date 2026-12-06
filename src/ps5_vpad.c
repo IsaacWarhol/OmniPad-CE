@@ -36,7 +36,6 @@ extern int32_t sceUserServiceInitialize(void *params);
 extern int32_t sceUserServiceGetInitialUser(int32_t *user);
 extern int32_t sceUserServiceGetForegroundUser(int32_t *user);
 extern int32_t sceUserServiceGetLoginUserIdList(int32_t list[4]);
-extern int32_t sceUserServiceGetUserStatus(int32_t user_id, int32_t *status);
 extern int32_t scePadInit(void);
 extern int32_t scePadGetHandle(int32_t user_id, int32_t port_type, int32_t index);
 extern int32_t scePadOpen(int32_t user_id, int32_t port_type, int32_t index, const void *param);
@@ -86,7 +85,6 @@ typedef struct {
     long            motion_setup_log_at;
     long            motion_lookup_at;
     long            motion_lookup_log_at;
-    uint8_t         motion_lookup_logged;
     uint8_t         motion_input_logged;
     uint8_t         motion_insert_logged;
 } internal_slot_t;
@@ -203,7 +201,6 @@ static void vpad_recycle_slot_locked(int slot)
     s->motion_setup_log_at = 0;
     s->motion_lookup_at = 0;
     s->motion_lookup_log_at = 0;
-    s->motion_lookup_logged = 0;
     s->motion_input_logged = 0;
     s->motion_insert_logged = 0;
     s->conn_type = saved_type;
@@ -214,6 +211,7 @@ static void vpad_recycle_slot_locked(int slot)
              slot + 1, old_h, (unsigned long long)old_dev, (unsigned)old_uid);
 }
 
+#ifdef __PROSPERO__
 static int user_is_in_login_list(int32_t uid, const int32_t login[4])
 {
     if (uid <= 0 || !login) return 0;
@@ -222,6 +220,7 @@ static int user_is_in_login_list(int32_t uid, const int32_t login[4])
     }
     return 0;
 }
+#endif
 
 static int is_user_logged_in(int32_t uid)
 {
@@ -841,7 +840,6 @@ void vpad_poll(long now)
                     slot->motion_setup_log_at = 0;
                     slot->motion_lookup_at = 0;
                     slot->motion_lookup_log_at = 0;
-                    slot->motion_lookup_logged = 0;
                 }
 
                 if (motion_user > 0 && login_r == 0 &&
@@ -1305,7 +1303,6 @@ int vpad_rebind_user(int slot, int32_t user_id)
     s->motion_setup_flags = 0;
     s->motion_setup_at = 0;
     s->motion_lookup_at = 0;
-    s->motion_lookup_logged = 0;
     pthread_mutex_unlock(&g_vpad_mutex);
 
 #ifdef __PROSPERO__
