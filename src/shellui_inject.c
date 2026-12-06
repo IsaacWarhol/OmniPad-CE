@@ -505,6 +505,77 @@ static int call_remote_mbus(const char *proc_name, const char *sym, uint64_t a1,
     return r;
 }
 
+
+static int shellui_motion_unlocked(int32_t handle, int32_t *sensor_result, int32_t *deadband_result)
+{
+#ifdef __PROSPERO__
+    pid_t pid;
+    intptr_t fn_sensor, fn_deadband, trap;
+    uint8_t original_byte = 0x90;
+    uint8_t breakpoint = 0xCC;
+    int attached = 0;
+    int patched = 0;
+    int64_t sensor = -1;
+    int64_t deadband = -1;
+
+    if (handle <= 0 || !sensor_result || !deadband_result) return -1;
+    pid = find_process_by_name("SceShellUI");
+    if (pid <= 0) return -1;
+    if (sys_ptrace_wrap(PT_ATTACH, pid, 0, 0) != 0) {
+        log_line("inject: failed to attach to SceShellUI for motion setup (%s)", strerror(errno));
+        return -1;
+    }
+    attached = 1;
+    waitpid(pid, NULL, 0);
+
+    fn_sensor = resolve_process_symbol(pid, "libScePad", "scePadSetMotionSensorState");
+    fn_deadband = resolve_process_symbol(pid, "libScePad", "scePadSetAngularVelocityDeadbandState");
+    trap = find_code_cave(pid, "libScePad");
+    if (!fn_sensor || !fn_deadband || !trap) {
+        log_line("inject: SceShellUI motion symbols or code cave not resolved");
+        goto cleanup;
+    }
+
+    kernel_set_vmem_protection(pid, trap, 16, PROT_READ | PROT_WRITE | PROT_EXEC);
+    if (pt_io_rw(pid, PIOD_READ_D, trap, &original_byte, 1) != 0) {
+        log_line("inject: unable to read SceShellUI motion breakpoint byte");
+        goto cleanup;
+    }
+    if (pt_io_rw(pid, PIOD_WRITE_D, trap, &breakpoint, 1) != 0) {
+        log_line("inject: unable to install SceShellUI motion breakpoint");
+        goto cleanup;
+    }
+    patched = 1;
+
+    sensor = pt_call_remote(pid, fn_sensor, trap, (uint64_t)(uint32_t)handle, 1, 0);
+    deadband = pt_call_remote(pid, fn_deadband, trap, (uint64_t)(uint32_t)handle, 0, 0);
+
+cleanup:
+    if (patched && pt_io_rw(pid, PIOD_WRITE_D, trap, &original_byte, 1) != 0)
+        log_line("inject: failed to restore SceShellUI motion breakpoint byte");
+    if (attached && sys_ptrace_wrap(PT_DETACH, pid, (caddr_t)1, 0) != 0)
+        log_line("inject: failed to detach SceShellUI after motion setup");
+    *sensor_result = (int32_t)sensor;
+    *deadband_result = (int32_t)deadband;
+    return patched ? 0 : -1;
+#else
+    (void)handle;
+    if (sensor_result) *sensor_result = 0;
+    if (deadband_result) *deadband_result = 0;
+    return 0;
+#endif
+}
+
+int shellui_set_motion_state(int32_t handle, int32_t *sensor_result, int32_t *deadband_result)
+{
+    int result;
+    if (!sensor_result || !deadband_result || handle <= 0) return -1;
+    pthread_mutex_lock(&g_ptrace_mutex);
+    result = shellui_motion_unlocked(handle, sensor_result, deadband_result);
+    pthread_mutex_unlock(&g_ptrace_mutex);
+    return result;
+}
+
 int shellui_remote_bind_device(uint64_t device_id, int32_t user_id)
 {
 #ifdef __PROSPERO__

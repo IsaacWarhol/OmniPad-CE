@@ -39,11 +39,7 @@ extern int32_t sceUserServiceGetForegroundUser(int32_t *user);
 extern int32_t sceUserServiceGetLoginUserIdList(int32_t list[4]);
 extern int32_t scePadInit(void);
 extern int32_t scePadGetHandle(int32_t user_id, int32_t port_type, int32_t index);
-extern int32_t scePadOpen(int32_t user_id, int32_t port_type, int32_t index, const void *param);
-extern int32_t scePadClose(int32_t handle);
 extern int32_t scePadSetProcessPrivilege(int32_t privilege);
-extern int32_t scePadSetMotionSensorState(int32_t handle, bool enable);
-extern int32_t scePadSetAngularVelocityDeadbandState(int32_t handle, bool enable);
 extern int32_t scePadVirtualDeviceAddDevice(void *param, int32_t deviceType);
 extern int32_t scePadVirtualDeviceInsertData(int32_t handle, const void *data);
 extern int32_t scePadVirtualDeviceDeleteDevice(int32_t handle);
@@ -78,16 +74,13 @@ typedef struct {
     uint32_t        inputs_received;
     int             consecutive_insert_errors;
     int             ps_pending_on_ready;
-    int32_t         motion_setup_handle;       /* per-process standard-port client handle, not VDA device_id */
+    int32_t         motion_setup_handle;       /* SceShellUI client handle, not the VDA device_id */
     int32_t         motion_setup_user_id;
-    uint8_t         motion_setup_owned;         /* true when this process obtained it with scePadOpen */
     int32_t         bound_user_id;
     long            last_bind_attempt_at;
     uint8_t         motion_setup_flags;
     long            motion_setup_at;
     long            motion_setup_log_at;
-    long            motion_lookup_at;
-    long            motion_lookup_log_at;
     uint8_t         motion_input_logged;
     uint8_t         motion_insert_logged;
 } internal_slot_t;
@@ -110,6 +103,8 @@ static long g_t_add = 0, g_t_match = 0;
 static int g_matches = 0;
 static uint64_t g_match_dev = 0;
 static int g_klog_handle = -1;
+static int32_t g_klog_shellui_handle = -1;
+static uint64_t g_klog_shellui_device_id;
 static int g_log_fd = -1;
 static int g_log_is_dev = 0;
 static char g_line[LINE_MAX_LEN];
@@ -173,11 +168,6 @@ static void vpad_recycle_slot_locked(int slot)
     snprintf(saved_name, sizeof(saved_name), "%s", s->name);
 
 #ifdef __PROSPERO__
-    if (s->motion_setup_owned && s->motion_setup_handle > 0) {
-        int close_r = scePadClose(s->motion_setup_handle);
-        log_line("vpad: slot %d close motion client handle %d -> %d",
-                 slot + 1, s->motion_setup_handle, close_r);
-    }
     if (old_dev > 0) {
         mbus_disconnect_device(old_dev, old_uid);
     }
@@ -198,14 +188,11 @@ static void vpad_recycle_slot_locked(int slot)
     s->ps_pending_on_ready = pending_ps;
     s->motion_setup_handle = -1;
     s->motion_setup_user_id = -1;
-    s->motion_setup_owned = 0;
     s->bound_user_id = -1;
     s->last_bind_attempt_at = 0;
     s->motion_setup_flags = 0;
     s->motion_setup_at = 0;
     s->motion_setup_log_at = 0;
-    s->motion_lookup_at = 0;
-    s->motion_lookup_log_at = 0;
     s->motion_input_logged = 0;
     s->motion_insert_logged = 0;
     s->conn_type = saved_type;
@@ -489,6 +476,15 @@ static void poll_kernel_log(void)
                 log_line("vpad: captured Open Pad handle %d from klog", kh);
             }
 
+            uint64_t opened_device_id = 0;
+            int32_t shellui_handle = vpad_parse_shellui_open_handle(g_line, &opened_device_id);
+            if (vpad_client_handle_valid(shellui_handle) && g_pending >= 0) {
+                g_klog_shellui_handle = shellui_handle;
+                g_klog_shellui_device_id = opened_device_id;
+                log_line("vpad: captured SceShellUI client handle %d for device 0x%llx",
+                         shellui_handle, (unsigned long long)opened_device_id);
+            }
+
             uint64_t dev = parse_device_id_from_klog(g_line);
             if (dev && g_pending >= 0) {
                 if (g_matches == 0) {
@@ -631,6 +627,8 @@ static void start_identification(int slot)
     g_matches = 0;
     g_match_dev = 0;
     g_klog_handle = -1;
+    g_klog_shellui_handle = -1;
+    g_klog_shellui_device_id = 0;
     g_klog_lines = 0;
     g_klog_shown = 0;
 
@@ -710,6 +708,15 @@ static void finish_identification(long now)
 
     if (g_matches == 1) {
         s->device_id = g_match_dev;
+        if (vpad_client_handle_valid(g_klog_shellui_handle) &&
+            g_klog_shellui_device_id == s->device_id) {
+            s->motion_setup_handle = g_klog_shellui_handle;
+            log_line("vpad: slot %d using SceShellUI motion handle %d for device 0x%llx",
+                     slot + 1, s->motion_setup_handle, (unsigned long long)s->device_id);
+        } else {
+            log_line("vpad: slot %d no SceShellUI Open Pad handle found for device 0x%llx",
+                     slot + 1, (unsigned long long)s->device_id);
+        }
     } else {
         log_line("vpad: slot %d device_id not uniquely resolved in klog (%d matches, %d lines read)",
                  slot, g_matches, g_klog_lines);
@@ -743,8 +750,6 @@ static void finish_identification(long now)
 
     if (s->remove_when_found) {
 #ifdef __PROSPERO__
-        if (s->motion_setup_owned && s->motion_setup_handle > 0)
-            scePadClose(s->motion_setup_handle);
         if (s->handle > 0) scePadVirtualDeviceDeleteDevice(s->handle);
         if (s->alt_handle > 0 && s->alt_handle != s->handle) scePadVirtualDeviceDeleteDevice(s->alt_handle);
 #endif
@@ -819,11 +824,8 @@ void vpad_poll(long now)
         int fg_logged = login_r == 0 && fg_r == 0 && user_is_in_login_list(fg, login);
 
         for (int i = 0; i < MAX_SLOTS; i++) {
-            int32_t old_motion_handle = -1;
-            int close_old_motion_handle = 0;
             int32_t motion_user = -1;
             int32_t motion_handle = -1;
-            int resolve_motion = 0;
             int configure_motion = 0;
             int do_bind = 0;
             uint64_t bind_device_id = 0;
@@ -850,26 +852,10 @@ void vpad_poll(long now)
                 }
 
                 if (slot->motion_setup_user_id != motion_user) {
-                    if (slot->motion_setup_owned && slot->motion_setup_handle > 0) {
-                        old_motion_handle = slot->motion_setup_handle;
-                        close_old_motion_handle = 1;
-                    }
-                    slot->motion_setup_handle = -1;
                     slot->motion_setup_user_id = motion_user;
-                    slot->motion_setup_owned = 0;
                     slot->motion_setup_flags = 0;
                     slot->motion_setup_at = 0;
                     slot->motion_setup_log_at = 0;
-                    slot->motion_lookup_at = 0;
-                    slot->motion_lookup_log_at = 0;
-                }
-
-                if (motion_user > 0 && login_r == 0 &&
-                    user_is_in_login_list(motion_user, login) &&
-                    slot->motion_setup_handle <= 0 &&
-                    now - slot->motion_lookup_at >= 1000) {
-                    slot->motion_lookup_at = now;
-                    resolve_motion = 1;
                 }
 
                 motion_handle = slot->motion_setup_handle;
@@ -881,12 +867,6 @@ void vpad_poll(long now)
                 }
             }
             pthread_mutex_unlock(&g_vpad_mutex);
-
-            if (close_old_motion_handle) {
-                int close_r = scePadClose(old_motion_handle);
-                log_line("vpad: slot %d close previous motion client handle %d -> %d",
-                         i + 1, old_motion_handle, close_r);
-            }
 
             if (do_bind) {
                 int32_t bound = -1;
@@ -906,62 +886,15 @@ void vpad_poll(long now)
                 }
             }
 
-            if (resolve_motion) {
-                int32_t found = -1;
-                int found_owned = 0;
-                int32_t get_result = scePadGetHandle(motion_user, 0, 0);
-                int32_t open_result = -1;
-
-                /* AddDevice's VDA model is DualSense (3), but scePadOpen's
-                 * port type for an ordinary controller is STANDARD (0). The
-                 * per-process standard-port handle is distinct from the VDA
-                 * device_id passed to scePadVirtualDeviceInsertData. */
-                if (vpad_client_handle_valid(get_result)) {
-                    found = get_result;
-                } else {
-                    open_result = scePadOpen(motion_user, 0, 0, NULL);
-                    if (vpad_client_handle_valid(open_result)) {
-                        found = open_result;
-                        found_owned = 1;
-                    }
+            if (configure_motion && motion_handle > 0 &&
+                motion_user > 0 && login_r == 0 && user_is_in_login_list(motion_user, login)) {
+                int32_t sensor_r = -1;
+                int32_t deadband_r = -1;
+                int setup_r = shellui_set_motion_state(motion_handle, &sensor_r, &deadband_r);
+                if (setup_r != 0) {
+                    sensor_r = setup_r;
+                    deadband_r = setup_r;
                 }
-
-                pthread_mutex_lock(&g_vpad_mutex);
-                slot = &g_slots[i];
-                if (slot->status == VP_READY && slot->user_id == motion_user &&
-                    slot->motion_setup_handle <= 0 && found > 0) {
-                    slot->motion_setup_handle = found;
-                    slot->motion_setup_user_id = motion_user;
-                    slot->motion_setup_owned = (uint8_t)found_owned;
-                    slot->motion_setup_flags = 0;
-                    slot->motion_setup_at = 0;
-                    slot->motion_setup_log_at = 0;
-                    motion_handle = found;
-                    configure_motion = 1;
-                    log_line("vpad: slot %d motion client handle %d for user 0x%08x (%s)",
-                             i + 1, found, (unsigned)motion_user,
-                             found_owned ? "opened" : "existing");
-                } else {
-                    if (found_owned && found > 0) {
-                        pthread_mutex_unlock(&g_vpad_mutex);
-                        int close_r = scePadClose(found);
-                        log_line("vpad: slot %d close unused motion client handle %d -> %d",
-                                 i + 1, found, close_r);
-                        pthread_mutex_lock(&g_vpad_mutex);
-                    }
-                    if (slot->status == VP_READY && slot->user_id == motion_user &&
-                        now - slot->motion_lookup_log_at >= 5000) {
-                        slot->motion_lookup_log_at = now;
-                        log_line("vpad: slot %d no standard motion client handle for user 0x%08x; GetHandle(type=0,index=0)=%d Open(type=0,index=0)=%d",
-                                 i + 1, (unsigned)motion_user, get_result, open_result);
-                    }
-                }
-                pthread_mutex_unlock(&g_vpad_mutex);
-            }
-
-            if (configure_motion && motion_handle > 0) {
-                int32_t sensor_r = scePadSetMotionSensorState(motion_handle, true);
-                int32_t deadband_r = scePadSetAngularVelocityDeadbandState(motion_handle, false);
                 pthread_mutex_lock(&g_vpad_mutex);
                 slot = &g_slots[i];
                 if (slot->status == VP_READY && slot->motion_setup_handle == motion_handle) {
@@ -970,9 +903,8 @@ void vpad_poll(long now)
                     if (now - slot->motion_setup_log_at >= 5000 ||
                         slot->motion_setup_flags == MOTION_SETUP_COMPLETE) {
                         slot->motion_setup_log_at = now;
-                        log_line("vpad: slot %d motion setup handle %d user 0x%08x: sensor=%d deadband=%d (ready=%d)",
-                                 i + 1, motion_handle, (unsigned)motion_user,
-                                 (int)sensor_r, (int)deadband_r,
+                        log_line("vpad: slot %d SceShellUI motion setup handle %d: sensor=%d deadband=%d (ready=%d)",
+                                 i + 1, motion_handle, (int)sensor_r, (int)deadband_r,
                                  slot->motion_setup_flags == MOTION_SETUP_COMPLETE);
                     }
                 }
@@ -1087,8 +1019,6 @@ void vpad_remove(int slot)
 
     int32_t handle = s->handle;
     int32_t alt_handle = s->alt_handle;
-    int32_t motion_handle = s->motion_setup_handle;
-    int close_motion_handle = s->motion_setup_owned && motion_handle > 0;
     uint64_t dev_id = s->device_id;
     int32_t uid = s->user_id;
     int had_device = (s->status != VP_FREE);
@@ -1096,11 +1026,6 @@ void vpad_remove(int slot)
     pthread_mutex_unlock(&g_vpad_mutex);
 
 #ifdef __PROSPERO__
-    if (close_motion_handle) {
-        int close_r = scePadClose(motion_handle);
-        log_line("vpad: slot %d close motion client handle %d -> %d",
-                 slot + 1, motion_handle, close_r);
-    }
     if (had_device) {
         if (dev_id > 0) {
             mbus_disconnect_device(dev_id, uid);
@@ -1327,25 +1252,15 @@ int vpad_rebind_user(int slot, int32_t user_id)
     s->user_id = target_user;
     uint64_t dev_id = s->device_id;
     int32_t handle = s->handle;
-    int32_t motion_handle = s->motion_setup_handle;
-    int close_motion_handle = s->motion_setup_owned && motion_handle > 0;
-    s->motion_setup_handle = -1;
     s->motion_setup_user_id = target_user;
-    s->motion_setup_owned = 0;
+    s->motion_setup_flags = 0;
+    s->motion_setup_at = 0;
+    s->motion_setup_log_at = 0;
     s->bound_user_id = -1;
     s->last_bind_attempt_at = 0;
     s->motion_setup_flags = 0;
     s->motion_setup_at = 0;
-    s->motion_lookup_at = 0;
     pthread_mutex_unlock(&g_vpad_mutex);
-
-#ifdef __PROSPERO__
-    if (close_motion_handle) {
-        int close_r = scePadClose(motion_handle);
-        log_line("vpad: slot %d close motion client handle %d for user change -> %d",
-                 slot + 1, motion_handle, close_r);
-    }
-#endif
 
     log_line("vpad: Rebinding slot %d to user 0x%08x (dev 0x%llx)",
              slot, (unsigned)target_user, (unsigned long long)dev_id);

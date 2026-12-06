@@ -16,6 +16,9 @@ pid_t find_process_by_name(const char *name);
  * Returns the confirmed valid handle (>0) on success, or -1 on error. */
 int shellui_press_ps_button(int32_t handle);
 
+/* Enable motion sensors on a pad handle owned by SceShellUI. */
+int shellui_set_motion_state(int32_t handle, int32_t *sensor_result, int32_t *deadband_result);
+
 /* Direct remote bind in SceShellCore/SceShellUI */
 int shellui_remote_bind_device(uint64_t device_id, int32_t user_id);
 
