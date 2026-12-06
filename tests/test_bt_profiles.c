@@ -198,8 +198,12 @@ static void test_ds4_parse_fullReport_readsEverything(void)
     rep[8] = 0x20;                     /* options */
     rep[9] = 0x02;                     /* touchpad click */
     rep[10] = 77; rep[11] = 88;
-    rep[15] = 0x34; rep[16] = 0x12;    /* gyro x */
+    rep[15] = 0x34; rep[16] = 0x12;    /* gyro x: 0x1234 */
+    rep[17] = 0xFE; rep[18] = 0xFF;    /* gyro y: -2 */
+    rep[19] = 0x78; rep[20] = 0x56;    /* gyro z: 0x5678 */
     rep[21] = 0xCE; rep[22] = 0xFF;    /* accel x: -50 */
+    rep[23] = 0x34; rep[24] = 0x12;    /* accel y: 0x1234 */
+    rep[25] = 0x98; rep[26] = 0xFE;    /* accel z: -360 */
     rep[32] = 0x04;                    /* level 4 of 8, no cable */
     rep[35] = 1;                       /* one touch report */
     rep[37] = 0x05; rep[38] = 0x23; rep[39] = 0x41; rep[40] = 0x56;
@@ -216,7 +220,10 @@ static void test_ds4_parse_fullReport_readsEverything(void)
     CHECK(st.buttons & PAD_OPTIONS, "options");
     CHECK(st.buttons & PAD_TOUCHPAD, "touchpad click");
     CHECK(!(st.buttons & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT)), "hat 8 is released");
-    CHECK(st.has_motion && st.gyro[0] == 0x1234 && st.accel[0] == -50, "motion reaches the virtual pad");
+    CHECK(st.has_motion && st.gyro[0] == 0x1234 && st.gyro[1] == -2 && st.gyro[2] == 0x5678,
+          "all three Bluetooth gyro axes reach the virtual pad, got %d,%d,%d", st.gyro[0], st.gyro[1], st.gyro[2]);
+    CHECK(st.accel[0] == -50 && st.accel[1] == 0x1234 && st.accel[2] == -360,
+          "all three Bluetooth accelerometer axes reach the virtual pad, got %d,%d,%d", st.accel[0], st.accel[1], st.accel[2]);
     CHECK(st.has_battery && st.battery_pct == 50 && !st.charging, "battery 50%%, got %u", st.battery_pct);
     CHECK(st.has_touch && st.touch[0].down && st.touch[0].x == 0x123 && st.touch[0].y == 0x564,
           "first finger, got %u %u", st.touch[0].x, st.touch[0].y);

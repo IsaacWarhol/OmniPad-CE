@@ -153,6 +153,77 @@ static const capture_t k_ds4[] = {
     { "at rest #2", "01 7d 80 83 82 08 00 74 00 00 ee dd 16 f5 ff 08 00 fd ff 4e ff 95 1f a5", 0, 125, 128, 131, 130, 0, 0 },
 };
 
+static void test_ds4_usbFullReport_forwardsMotionToVirtualPad(void)
+{
+    /* arrange */
+    const pad_driver_t *drv = pad_driver_lookup(0x054c, 0x05c4);
+    uint8_t report[64] = { 0x01 };
+    pad_state_t st;
+    report[5] = 0x08;
+    report[13] = 0x00; report[14] = 0xFC; /* gyro X: -1024 */
+    report[15] = 0x00; report[16] = 0x08; /* gyro Y: 2048 */
+    report[17] = 0x00; report[18] = 0xFE; /* gyro Z: -512 */
+    report[19] = 0x00; report[20] = 0xE0; /* accel X: -8192 */
+    report[21] = 0x00; report[22] = 0x10; /* accel Y: 4096 */
+    report[23] = 0x00; report[24] = 0x20; /* accel Z: 8192 */
+    pad_state_neutral(&st);
+
+    /* act */
+    int parsed = pad_driver_parse(drv, report, sizeof(report), &st);
+    PadData data;
+    pad_data_from_state(&data, &st, 1234);
+
+    /* assert */
+    CHECK(parsed == 1, "a full DS4 USB input report is parsed");
+    CHECK(st.gyro[0] == -1024 && st.gyro[1] == 2048 && st.gyro[2] == -512,
+          "all three signed gyro axes are decoded, got %d,%d,%d", st.gyro[0], st.gyro[1], st.gyro[2]);
+    CHECK(st.accel[0] == -8192 && st.accel[1] == 4096 && st.accel[2] == 8192,
+          "all three signed accelerometer axes are decoded, got %d,%d,%d", st.accel[0], st.accel[1], st.accel[2]);
+    CHECK(data.orient_w == 1.0f, "the virtual pad keeps the required identity quaternion");
+    CHECK(data.accel_z > 0.99f && data.accel_z < 1.01f, "8192 accelerometer counts become 1g, got %.4f", data.accel_z);
+    CHECK(data.angvel_x < -0.01745f && data.angvel_x > -0.01746f,
+          "1024 gyro counts become about -1 degree/s in radians, got %.6f", data.angvel_x);
+}
+
+static void test_ds4_usbZeroMotionBlock_keepsNeutralGravity(void)
+{
+    /* arrange */
+    const pad_driver_t *drv = pad_driver_lookup(0x054c, 0x05c4);
+    uint8_t report[64] = { 0x01 };
+    pad_state_t st;
+    report[5] = 0x08;
+    pad_state_neutral(&st);
+
+    /* act */
+    int parsed = pad_driver_parse(drv, report, sizeof(report), &st);
+
+    /* assert */
+    CHECK(parsed == 1, "a zero-IMU DS4-shaped report still carries normal controls");
+    CHECK(st.gyro[0] == 0 && st.gyro[1] == 0 && st.gyro[2] == 0,
+          "zero gyro samples remain neutral");
+    CHECK(st.accel[0] == 0 && st.accel[1] == 0 && st.accel[2] == 8192,
+          "a bridge with no IMU data retains the neutral 1g gravity vector");
+}
+
+static void test_ds4_usbShortMotionBlock_isIgnored(void)
+{
+    /* arrange */
+    const pad_driver_t *drv = pad_driver_lookup(0x054c, 0x05c4);
+    uint8_t report[24] = { 0x01 };
+    pad_state_t st;
+    report[5] = 0x08;
+    report[13] = 0x34; report[14] = 0x12;
+    pad_state_neutral(&st);
+
+    /* act */
+    int parsed = pad_driver_parse(drv, report, sizeof(report), &st);
+
+    /* assert */
+    CHECK(parsed == 1, "the existing short DS4 sample remains a valid basic input report");
+    CHECK(st.gyro[0] == 0 && st.accel[2] == 8192,
+          "a truncated sensor block is not read and keeps neutral motion");
+}
+
 /* 8BitDo Ultimate 2C (2dc8:3106) through its 2.4G dongle, read with tools/probe_xinput.py.
  * 20-byte XInput reports; the trailing 11 16 30 68 00 10 is 8BitDo-specific and ignored. */
 static const capture_t k_8bitdo[] = {
@@ -470,6 +541,9 @@ static void test_dragonrise_severalReports_readsTheLast(void)
 int main(void)
 {
     test_driver_table();
+    test_ds4_usbFullReport_forwardsMotionToVirtualPad();
+    test_ds4_usbZeroMotionBlock_keepsNeutralGravity();
+    test_ds4_usbShortMotionBlock_isIgnored();
     test_ps3_stick_atRest_pressesNothing();
     test_ps3_stick_buttonsAndHat_areRead();
     test_ps3_stick_shortReport_isNotInput();
