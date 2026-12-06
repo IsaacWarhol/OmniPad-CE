@@ -119,6 +119,13 @@ static inline int plausible_handle(int32_t h)
     return h > 0 && h < 64;
 }
 
+static inline int plausible_pad_client_handle(int32_t h)
+{
+    /* scePadOpen / scePadGetHandle return opaque positive client handles.
+     * They are not the small VDA return values used by the InsertData path. */
+    return h > 0;
+}
+
 
 
 static void mbus_disconnect_device(uint64_t device_id, int32_t user_id)
@@ -915,11 +922,11 @@ void vpad_poll(long now)
                  * port type for an ordinary controller is STANDARD (0). The
                  * per-process standard-port handle is distinct from the VDA
                  * device_id passed to scePadVirtualDeviceInsertData. */
-                if (plausible_handle(get_result)) {
+                if (plausible_pad_client_handle(get_result)) {
                     found = get_result;
                 } else {
                     open_result = scePadOpen(motion_user, 0, 0, NULL);
-                    if (plausible_handle(open_result)) {
+                    if (plausible_pad_client_handle(open_result)) {
                         found = open_result;
                         found_owned = 1;
                     }
